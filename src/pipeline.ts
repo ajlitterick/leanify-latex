@@ -7,10 +7,10 @@ import { LeanifyConfig, Secrets, describeAgent } from "./config";
 import { parseTex, envAtLine, envDisplayName, TexEnv } from "./tex/parse";
 import { makeRunner, LeanRunner } from "./lean/runner";
 import { probeUnused, mainBinderNames, stripLeanComments, MAIN, Verdict } from "./lean/verify";
-import { buildTask, buildExploreTask, contextAxioms } from "./agent/prompt";
+import { buildTask, buildExploreTask, contextAxioms, notesFor } from "./agent/prompt";
 import { runBackend } from "./agent/backends";
 import { JobFile, LeanifyResult, Submission, Strengthening } from "./agent/types";
-import { cacheDirFor, contextHash, leanVerified, lookup, statementHash, store } from "./cache";
+import { cacheDirFor, contextHash, meaningHash, leanVerified, lookup, statementHash, store } from "./cache";
 
 export interface PipelineOptions {
   texText: string;
@@ -159,7 +159,7 @@ export async function runCheck(o: PipelineOptions): Promise<LeanifyResult> {
         id: target.id, kind: target.kind, displayName: envDisplayName(target), label: target.label,
         beginLine: target.beginLine, endLine: target.endLine, proofBeginLine: target.proof?.beginLine, proofEndLine: target.proof?.endLine,
       },
-      contextHash: contextHash(doc, target), agent: agentName, tokens: run.tokens, costUsd: run.costUsd, costIsEstimate: run.costIsEstimate,
+      contextHash: contextHash(doc, target), meaningHash: meaningHash(doc, target), authorNotes: notesFor(doc, target), agent: agentName, tokens: run.tokens, costUsd: run.costUsd, costIsEstimate: run.costIsEstimate,
       timestamp: new Date().toISOString(), seconds: 0,
     };
     if (!sub || !ver) {

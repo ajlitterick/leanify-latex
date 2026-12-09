@@ -24,6 +24,19 @@ export interface TexEnv {
   body: string;            // statement text (between begin and end), comments stripped
   refs: string[];          // labels cited in the statement (incl. blueprint-style \uses{...})
   proof?: TexProof;
+  notes: Note[];           // `% leanify: ...` comments that apply to this result
+  disputed?: Note;         // `% leanify-disputed: ...`: the author disputes Leanify's verdict
+}
+
+/** An author's note to Leanify, written as a LaTeX comment. */
+export interface Note { line: number; text: string }
+
+/** A paragraph of ordinary text (outside theorem-like environments and proofs), comments stripped. */
+export interface ProseBlock {
+  beginLine: number;
+  endLine: number;
+  lines: string[];
+  definitional: boolean;   // looks like it introduces notation or a definition ("we write ...")
 }
 
 /** A proof environment whose result could not be determined. */
@@ -35,7 +48,21 @@ export interface TexDocument {
   orphanProofs: OrphanProof[];
   theoremKinds: Map<string, string>;
   byLabel: Map<string, TexEnv>;
+  prose: ProseBlock[];
+  globalNotes: Note[];     // notes in the preamble, `% leanify(all): ...`, or above a definition
 }
+
+/** `% leanify: text`, `% leanify(all): text`, `% leanify-disputed: text` (case-insensitive). */
+const NOTE_RE = /^%+\s*leanify(-disputed|\s*\(\s*(?:all|global)\s*\))?\s*:\s*(.*)$/i;
+
+/** Prose that introduces notation or a definition in passing. */
+const DEFINITIONAL = new RegExp([
+  String.raw`\b(?:we|I)\s+(?:will\s+)?(?:write|denote|define|call|say|use|set|put|let)\b`,
+  String.raw`\bdenote[sd]?\b`, String.raw`\bis\s+(?:called|defined|said|denoted|written)\b`, String.raw`\bdefine[sd]?\b`,
+  String.raw`\bstands?\s+for\b`, String.raw`\bnotation\b`, String.raw`\bmeans?\s+that\b`, String.raw`\bshorthand\b`,
+  String.raw`\babbreviat`, String.raw`\bconvention\b`, String.raw`\\coloneqq`, String.raw`\\eqqcolon`, ":=",
+  String.raw`\\(?:emph|textit|textbf|defn|define|defterm)\s*\{`,
+].join("|"), "i");
 
 const BUILTIN_KINDS: Record<string, string> = {
   theorem: "Theorem", lemma: "Lemma", proposition: "Proposition", corollary: "Corollary",
@@ -116,7 +143,7 @@ export function parseTex(text: string): TexDocument {
           id: "", kind: base, role: isDefinitionKind(base, theoremKinds.get(base)!) ? "definition" : "result",
           displayKind: theoremKinds.get(base)!, title, label: lm?.[1]?.trim(),
           beginLine: open.line + 1, endLine: li + 1, body: b,
-          refs: extractRefs(b).filter((r) => r !== lm?.[1]?.trim()),
+          refs: extractRefs(b).filter((r) => r !== lm?.[1]?.trim()), notes: [],
         });
       } else if (base === "proof") {
         proofs.push({ beginLine: open.line + 1, endLine: li + 1, title, body: body.trim() });
@@ -139,7 +166,76 @@ export function parseTex(text: string): TexDocument {
   }
 
   const orphanProofs = attributeProofs(envs, proofs, byLabel);
-  return { macros, envs, orphanProofs, theoremKinds, byLabel };
+
+  // Where the document body starts / ends (a file without \begin{document} is all body).
+  const bodyStart = lines.findIndex((l) => /\\begin\s*\{document\}/.test(l)) + 1; // 1-based line, 0 if none
+  const endIdx = lines.findIndex((l) => /\\end\s*\{document\}/.test(l));
+  const bodyEnd = endIdx >= 0 ? endIdx + 1 : lines.length + 1;
+
+  const globalNotes = attributeNotes(rawLines, envs, bodyStart);
+  const prose = proseBlocks(lines, envs, proofs, bodyStart, bodyEnd);
+  return { macros, envs, orphanProofs, theoremKinds, byLabel, prose, globalNotes };
+}
+
+/**
+ * Collect `% leanify:` notes. Consecutive note lines of the same kind form one note. A note belongs
+ * to the result whose statement or proof contains it, else to the next environment after it; notes
+ * in the preamble, marked `(all)`, or attached to a definition apply to the whole paper.
+ */
+function attributeNotes(rawLines: string[], envs: TexEnv[], bodyStart: number): Note[] {
+  const notes: { line: number; text: string; kind: "note" | "all" | "disputed" }[] = [];
+  rawLines.forEach((raw, i) => {
+    const comment = raw.slice(stripComment(raw).length).trim();
+    const m = NOTE_RE.exec(comment);
+    if (!m) return;
+    const kind = !m[1] ? "note" : /disputed/i.test(m[1]) ? "disputed" : "all";
+    const prev = notes[notes.length - 1];
+    if (prev && prev.kind === kind && prev.line + countLines(prev.text) === i + 1 && stripComment(raw).trim() === "")
+      prev.text += "\n" + m[2].trim();
+    else notes.push({ line: i + 1, text: m[2].trim(), kind });
+  });
+  const results = envs.filter((e) => e.role === "result");
+  const global: Note[] = [];
+  for (const n of notes) {
+    const note = { line: n.line, text: n.text.replace(/\n/g, " ").trim() };
+    const inside = envs.find((e) => n.line >= e.beginLine && n.line <= e.endLine)
+      ?? results.find((e) => e.proof && n.line >= e.proof.beginLine && n.line <= e.proof.endLine);
+    const target = inside ?? envs.find((e) => e.beginLine > n.line);
+    if (n.kind === "disputed") { if (target && target.role === "result") target.disputed = note; continue; }
+    if (n.kind === "all" || (bodyStart && n.line < bodyStart) || !target || target.role === "definition") global.push(note);
+    else target.notes.push(note);
+  }
+  return global;
+}
+
+const countLines = (s: string) => s.split("\n").length;
+
+/** Paragraphs of the body outside theorem-like environments and proofs. */
+function proseBlocks(
+  lines: string[], envs: TexEnv[], proofs: { beginLine: number; endLine: number }[], bodyStart: number, bodyEnd: number,
+): ProseBlock[] {
+  const covered = new Uint8Array(lines.length + 2);
+  for (const s of [...envs, ...proofs]) for (let l = s.beginLine; l <= s.endLine; l++) covered[l] = 1;
+  const blocks: ProseBlock[] = [];
+  let cur: { beginLine: number; lines: string[] } | undefined;
+  const flush = (endLine: number) => {
+    if (cur && cur.lines.join("").trim()) {
+      const text = cur.lines.join("\n");
+      if (!/^\s*(\\(maketitle|tableofcontents|newpage|clearpage|bigskip|medskip|noindent|appendix)\s*)+$/.test(text))
+        blocks.push({ beginLine: cur.beginLine, endLine, lines: cur.lines, definitional: DEFINITIONAL.test(text) });
+    }
+    cur = undefined;
+  };
+  for (let l = Math.max(bodyStart + 1, 1); l < bodyEnd && l <= lines.length; l++) {
+    const t = lines[l - 1];
+    if (covered[l] || !t.trim()) { flush(l - 1); continue; }
+    if (!cur) cur = { beginLine: l, lines: [] };
+    cur.lines.push(t);
+  }
+  flush(Math.min(bodyEnd - 1, lines.length));
+  // a paragraph that grows past the end of a block keeps its real end line
+  for (const b of blocks) b.endLine = b.beginLine + b.lines.length - 1;
+  return blocks;
 }
 
 /**

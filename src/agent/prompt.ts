@@ -1,4 +1,4 @@
-import { TexDocument, TexEnv, envDisplayName, leanNameFromLabel, numbered } from "../tex/parse";
+import { Note, ProseBlock, TexDocument, TexEnv, envDisplayName, leanNameFromLabel, numbered } from "../tex/parse";
 import { availableContext } from "../tex/deps";
 
 export interface ContextAxiom { name: string; texRef: string; env: TexEnv }
@@ -37,6 +37,55 @@ export function contextDefinitions(doc: TexDocument, target: TexEnv): TexEnv[] {
   return availableContext(doc, target).definitions.slice(-MAX_DEFS);
 }
 
+const MAX_PROSE = 8000;      // characters of running text sent with a check
+const MAX_PARAGRAPH = 1500;
+
+/** The line from which the proof is read: the proof itself if it comes later, else the statement. */
+const anchorOf = (t: TexEnv) => (t.proof?.deferred ? t.proof.beginLine : t.beginLine);
+
+/** Every paragraph before the result that looks like it defines notation (whatever the budget). */
+export function definitionalProse(doc: TexDocument, target: TexEnv): ProseBlock[] {
+  return doc.prose.filter((b) => b.endLine < anchorOf(target) && b.definitional);
+}
+
+/**
+ * Running text sent with a check, so that notation defined in passing ("we write a ≺ b if ...") is
+ * seen: the paragraphs just before the statement (and before a proof given later), and every earlier
+ * paragraph that looks definitional, nearest first, within a budget. Returned in document order.
+ */
+export function contextProse(doc: TexDocument, target: TexEnv): ProseBlock[] {
+  const anchor = anchorOf(target);
+  const before = (line: number) => doc.prose.filter((b) => b.endLine < line);
+  const near = new Set([...before(target.beginLine).slice(-3), ...(target.proof?.deferred ? before(target.proof.beginLine).slice(-2) : [])]);
+  const cands = doc.prose.filter((b) => b.endLine < anchor && (b.definitional || near.has(b)))
+    .sort((a, b) => Number(near.has(b)) - Number(near.has(a)) || b.endLine - a.endLine);
+  const out: ProseBlock[] = [];
+  let used = 0;
+  for (const b of cands) {
+    const len = Math.min(b.lines.join("\n").length, MAX_PARAGRAPH);
+    if (used + len > MAX_PROSE) continue;
+    used += len;
+    out.push(b);
+  }
+  return out.sort((a, b) => a.beginLine - b.beginLine);
+}
+
+function renderProse(b: ProseBlock): string {
+  let left = MAX_PARAGRAPH;
+  const out: string[] = [];
+  for (let i = 0; i < b.lines.length && left > 0; i++) {
+    const t = b.lines[i].length > left ? b.lines[i].slice(0, left) + " [...]" : b.lines[i];
+    left -= b.lines[i].length;
+    out.push(`L${b.beginLine + i}: ${t}`);
+  }
+  return out.join("\n");
+}
+
+/** Notes from the author that apply to `target`: paper-wide ones first. */
+export function notesFor(doc: TexDocument, target: TexEnv): Note[] {
+  return [...doc.globalNotes, ...target.notes];
+}
+
 export function buildTask(opts: {
   texText: string; texFile: string; doc: TexDocument; target: TexEnv; axioms: ContextAxiom[]; leanVersion: string;
 }): string {
@@ -49,7 +98,21 @@ export function buildTask(opts: {
       : `, together with its proof.`));
   parts.push(`Lean environment:\n${leanVersion || "(unknown version)"}`);
 
+  const notes = notesFor(doc, target);
+  if (notes.length) {
+    parts.push(`## Notes from the author\n\nThe author wrote these for you (as \`% leanify:\` comments in the source) to explain notation or intent. ` +
+      `They are authoritative about what the paper *means*; they are not evidence that anything is true.\n\n` +
+      notes.map((n) => `- (line ${n.line}) ${clip(n.text)}`).join("\n"));
+  }
+
   if (doc.macros.length) parts.push(`## Macros from the preamble\n\n\`\`\`latex\n${clip(doc.macros.join("\n"))}\n\`\`\``);
+
+  const prose = contextProse(doc, target);
+  if (prose.length) {
+    parts.push(`## Text of the paper before this result\n\nThe paragraphs just before the result, and earlier ones that seem to introduce notation. ` +
+      `Notation defined here (even in passing) means what the paper says, not its usual meaning.\n\n` +
+      prose.map((b) => `\`\`\`latex\n${renderProse(b)}\n\`\`\``).join("\n\n"));
+  }
 
   const defs = contextDefinitions(doc, target);
   if (defs.length) {

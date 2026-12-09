@@ -5,7 +5,7 @@ import * as path from "path";
 import { parseTex, envAtLine, extractRefs, TexDocument } from "../src/tex/parse";
 import { availableContext, dependencyOrder, dependents } from "../src/tex/deps";
 import { contextAxioms, buildTask } from "../src/agent/prompt";
-import { cacheKey, lookup, store, statementHash, contextHash } from "../src/cache";
+import { cacheKey, lookup, store, statementHash, contextHash, meaningHash } from "../src/cache";
 import { buildBlueprint, renderBlueprintHtml, renderDot, renderText } from "../src/blueprint";
 import { LeanifyResult } from "../src/agent/types";
 import { Verdict } from "../src/lean/verify";
@@ -109,7 +109,7 @@ function fakeResult(doc: TexDocument, id: string, verdict: Verdict, deps: string
     verdict, claimedVerdict: verdict, summary: "", backTranslation: "", leanCode: "", leanStatement: "", leanDefinitions: "",
     contextUsed: deps.map((d) => ({ axiom: `Leanify.Context.${d}` })), axioms: [], issues: [], hypotheses: [], unusedHypotheses: [],
     suspectedUnused: [], strengthenings: [], leanVersion: "v", runner: "test", seconds: 1, jobDir: "", timestamp: new Date().toISOString(),
-    contextHash: contextHash(doc, e), agent: "model A", ...extra,
+    contextHash: contextHash(doc, e), meaningHash: meaningHash(doc, e), agent: "model A", ...extra,
   };
 }
 

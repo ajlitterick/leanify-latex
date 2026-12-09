@@ -57,6 +57,10 @@ export interface LeanifyResult {
   fromCache?: boolean;
   /** Hash of the results offered as context; an inconclusive verdict is redone when they change. */
   contextHash?: string;
+  /** Hash of the author's notes and in-line definitions; any verdict is out of date when they change. */
+  meaningHash?: string;
+  /** The `% leanify:` notes sent with the check. */
+  authorNotes?: { line: number; text: string }[];
   probed?: boolean;                        // the unused-hypothesis probe has run
   explored?: boolean;                      // the strengthening pass has run
   /** Set on cache hits whose dependencies changed since the check. */

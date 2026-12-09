@@ -13,7 +13,7 @@ const COLORS: Record<string, string> = {
 let panel: vscode.WebviewPanel | undefined;
 let current: LeanifyResult | undefined;
 
-export function showResult(r: LeanifyResult, texStatement: string) {
+export function showResult(r: LeanifyResult, texStatement: string, opts: { disputed?: string } = {}) {
   current = r;
   if (!panel) {
     panel = vscode.window.createWebviewPanel("leanifyResult", "Leanify result", { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true },
@@ -28,6 +28,8 @@ export function showResult(r: LeanifyResult, texStatement: string) {
       } else if (m.cmd === "copy") {
         await vscode.env.clipboard.writeText(code);
         vscode.window.setStatusBarMessage("Leanify: Lean code copied", 3000);
+      } else if (m.cmd === "correct" || m.cmd === "dispute") {
+        await vscode.commands.executeCommand(m.cmd === "correct" ? "leanify.correct" : "leanify.dispute", vscode.Uri.file(current.texFile), current.env.id);
       } else if (m.cmd === "jobdir") {
         await vscode.commands.executeCommand("revealFileInOS", vscode.Uri.file(current.jobDir));
       } else if (m.cmd === "goto" && typeof m.line === "number") {
@@ -40,11 +42,11 @@ export function showResult(r: LeanifyResult, texStatement: string) {
     });
   }
   panel.title = `Leanify: ${r.env.displayName}`;
-  panel.webview.html = render(r, texStatement);
+  panel.webview.html = render(r, texStatement, opts.disputed);
   panel.reveal(undefined, true);
 }
 
-function render(r: LeanifyResult, texStatement: string): string {
+function render(r: LeanifyResult, texStatement: string, disputed?: string): string {
   const color = COLORS[r.verdict] ?? "#555";
   const goto = (line: number) => `<a href="#" onclick="post({cmd:'goto',line:${line}})">line ${line}</a>`;
   const sec = (title: string, body: string) => (body.trim() ? `<h3>${title}</h3>${body}` : "");
@@ -78,10 +80,18 @@ pre { background: var(--vscode-textCodeBlock-background); padding: .6em; overflo
 .tag { font-size: .8em; padding: 1px 6px; border-radius: 8px; background: var(--vscode-badge-background); color: var(--vscode-badge-foreground); }
 .tag.ok { background: #2e7d32; color: white; } .tag.warn { background: #ef6c00; color: white; }
 button { margin-right: .5em; } .meta { opacity: .7; font-size: .85em; }
+.feedback { margin: .8em 0; } button.secondary { color: var(--vscode-button-secondaryForeground); background: var(--vscode-button-secondaryBackground); border: none; padding: 2px 10px; }
+.disputed { border-left: 4px solid #6a4fa3; padding: .4em .8em; margin-top: .8em; background: var(--vscode-textBlockQuote-background); }
 </style></head><body>
 <div class="verdict">${esc(r.env.displayName)}: ${esc(verdictLabel(r))}${r.fromCache ? ' <span class="cached">(cached)</span>' : ""}</div>
+${disputed !== undefined ? `<div class="disputed">⚑ You dispute this verdict${disputed ? `: ${esc(disputed)}` : ""}. It is not counted as certified. Delete the <code>% leanify-disputed:</code> line to withdraw the dispute.</div>` : ""}
 <p>${esc(r.summary)}</p>
 ${problem}
+<div class="feedback">
+  <button onclick="post({cmd:'correct'})" title="Explain the mistake (e.g. what your notation means). It is saved as a % leanify: comment above the result, and the result is checked again.">This is wrong…</button>
+  ${disputed === undefined ? `<button class="secondary" onclick="post({cmd:'dispute'})" title="Record that you believe this verdict is wrong, without checking again. Shown as 'disputed' (never as certified).">Dispute…</button>` : ""}
+</div>
+${r.authorNotes?.length ? `<details><summary>Your notes sent with this check (${r.authorNotes.length})</summary>${list(r.authorNotes.map((n) => `${goto(n.line)}: ${esc(n.text)}`))}</details>` : ""}
 ${r.issues.length ? `<details ${r.verdict === "rejected" ? "open" : ""}><summary>Independent verification notes (${r.issues.length})</summary>${list(r.issues.map(esc))}</details>` : ""}
 <h3>Is the formal statement faithful?</h3>
 <div class="side">

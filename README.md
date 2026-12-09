@@ -110,6 +110,21 @@ compiling on a laptop. SSH mode needs no scp or shared drive: each file travels 
 - Problems panel: the first failing step, redundant hypotheses, and verified strengthenings.
 - Gutter icons: green means fully certified; amber means certified assuming unchecked results, out of
   date, or a problem; red means false or could not be formalised.
+- **When Leanify gets it wrong.** Leanify sees the result and its proof, the macros, definition
+  environments, the other results, and the running text just before the result (plus earlier
+  paragraphs that look like they define notation, such as "we write $a \prec b$ if ..."). If it still
+  misreads something, tell it with a comment in your `.tex` file (invisible in the PDF):
+  ```latex
+  % leanify: here \prec is the order defined in Section 2, not the usual one
+  \begin{lemma} ...
+  ```
+  A note just above (or inside) a result applies to that result. A note in the preamble, or written
+  `% leanify(all): ...`, applies to the whole paper. Adding or changing a note marks the affected
+  results out of date. The **This is wrong…** button in the result panel (or the **Wrong?** link)
+  writes such a note for you and checks again.
+  If you are sure Leanify is wrong and don't want to re-check, **Dispute…** adds
+  `% leanify-disputed: <reason>`. The result is then shown as *disputed*: never as certified, and
+  nothing that relies on it counts as fully certified. Delete the line to withdraw the dispute.
 - **Blueprint** (the graph button in the editor title, or *Leanify: Show blueprint*): the dependency
   graph of the paper's results, coloured by status. Solid green arrows are dependencies the Lean proof
   actually used; dashed ones are only cited in the text. Click a result to jump to it. Buttons check a

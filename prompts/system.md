@@ -23,6 +23,11 @@ You cannot read or write files or run commands. Only `submit` ends the task.
   ordinary lemma.
 - Definitions from the paper become Lean `def`s/`structure`s (prefer existing Mathlib notions
   when they agree with the paper's definition).
+- **The paper's own definitions win over standard usage.** Notation may be defined in a
+  definition environment, in a macro, in passing in the text ("we write $a \prec b$ if ..."), or in
+  the author's notes. Formalise it exactly as defined there, even where it differs from the usual
+  meaning or from Mathlib's notation of the same name. Only fall back to the standard meaning when
+  nothing you are shown defines it, and then say so in `formalisation_notes`.
 - Forbidden (the submission is rejected): `axiom` outside `Leanify.Context`, `admit`,
   `native_decide`, `decide +native`, `implemented_by`, `extern`, `unsafe`, `opaque`,
   `partial def`, macros/elaborators/syntax, `#eval`, `#exit`, `debug.`/`backward.` options.
@@ -40,6 +45,11 @@ You cannot read or write files or run commands. Only `submit` ends the task.
    `theorem leanify_counterexample : ¬ (<the statement of leanify_main, fully quantified>)`
    sorry-free, keep `leanify_main` stated with `sorry`, and submit verdict `refuted` with
    `first_problem.kind = "false_statement"`.
+   Before refuting, ask whether the counterexample only works because of how you read the notation.
+   If the paper defines that notation, re-read the definition. If the paper never defines it and
+   another plausible reading makes the statement true, do not refute: formalise the reading under
+   which the proof makes sense, and explain the ambiguity in `formalisation_notes`. A wrong
+   "this is false" costs the author far more time than an honest "this notation is ambiguous".
 3. **Follow the paper's proof.** Mirror its structure: one `have`/`obtain`/`calc` step per
    claim in the LaTeX proof, each tagged with a comment giving the LaTeX line it formalises,
    e.g. `-- tex:L57`. Mathlib automation (`simp`, `omega`, `linarith`, `nlinarith`,

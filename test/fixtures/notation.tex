@@ -1,0 +1,37 @@
+\documentclass{article}
+\usepackage{amsmath,amsthm}
+\newtheorem{lemma}{Lemma}
+\newtheorem{theorem}[lemma]{Theorem}
+% leanify: all numbers in this paper are natural numbers unless stated otherwise
+\begin{document}
+
+\section{Setting}
+
+Throughout, $n$ and $m$ denote natural numbers.
+For natural numbers $a$ and $b$ we write $a \mid b$ if $b$ divides $a$, so the
+order is reversed compared with the usual convention.
+
+The next lemma is a simple warm-up.
+
+\begin{lemma}\label{lem:warm}
+For every $n$, $2n \mid n$.
+\end{lemma}
+\begin{proof}
+$n$ divides $2n$.
+\end{proof}
+
+% leanify: here $\mid$ is the reversed divisibility from line 11
+% leanify: so $a \mid b$ means that b divides a
+\begin{lemma}\label{lem:two}
+For every $n \ge 1$, $n \mid 1$.
+\end{lemma}
+\begin{proof}
+$1$ divides everything.
+\end{proof}
+
+% leanify-disputed: the reversed notation makes this true
+\begin{theorem}\label{thm:x}
+For all $n$, $n^2 \mid n$.
+\end{theorem}
+
+\end{document}

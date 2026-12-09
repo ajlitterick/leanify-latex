@@ -76,6 +76,8 @@ export function activate(ctx: vscode.ExtensionContext) {
     vscode.commands.registerCommand("leanify.checkAtCursor", (uri?: vscode.Uri, line?: number) => checkAtCursor(ctx, uri, line, false)),
     vscode.commands.registerCommand("leanify.recheck", (uri?: vscode.Uri, line?: number) => checkAtCursor(ctx, uri, line, true)),
     vscode.commands.registerCommand("leanify.showBlueprint", (uri?: vscode.Uri) => showBlueprint(ctx, uri)),
+    vscode.commands.registerCommand("leanify.correct", (uri?: vscode.Uri, id?: string) => correct(ctx, uri, id)),
+    vscode.commands.registerCommand("leanify.dispute", (uri?: vscode.Uri, id?: string) => dispute(uri, id)),
     vscode.commands.registerCommand("leanify.testConnection", testConnection),
     vscode.commands.registerCommand("leanify.chooseProvider", () => setupProvider(ctx)),
     vscode.commands.registerCommand("leanify.configureLean", () => setupLean()),
@@ -84,8 +86,9 @@ export function activate(ctx: vscode.ExtensionContext) {
     vscode.commands.registerCommand("leanify.showResult", (uri?: vscode.Uri, id?: string) => {
       if (uri && id) {
         const doc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri.toString());
-        const n = doc && analyse(doc).bp.nodes.find((x) => x.id === id);
-        if (n?.result) return showResult(n.result, n.statement);
+        const a = doc && analyse(doc);
+        const n = a?.bp.nodes.find((x) => x.id === id);
+        if (n?.result) return showResult(n.result, n.statement, { disputed: a!.doc.envs.find((e) => e.id === id)?.disputed?.text });
       }
       if (lastResult) showResult(lastResult.r, lastResult.texStatement);
       else vscode.window.showInformationMessage("Leanify: no result yet.");
@@ -126,6 +129,7 @@ function lensTitle(n: BpNode): string {
     case "certified": return `$(pass) Lean: ${n.detail}`;
     case "stale": return `$(history) Lean: ${verdictLabel(r)}, but ${n.detail}`;
     case "false": case "failed": return `$(error) Lean: ${verdictLabel(r)}`;
+    case "disputed": return `$(comment-discussion) Lean: ${verdictLabel(r)} (disputed by you)`;
     default: return `$(warning) Lean: ${verdictLabel(r)}`;
   }
 }
@@ -149,6 +153,9 @@ function provideCodeLenses(doc: vscode.TextDocument): vscode.CodeLens[] {
       if (n.result) {
         lenses.push(new vscode.CodeLens(range, { title: prefix + lensTitle(n), command: "leanify.showResult", arguments: [doc.uri, e.id], tooltip: n.detail }));
         lenses.push(new vscode.CodeLens(range, { title: "Re-check", command: n.status === "stale" ? "leanify.checkAtCursor" : "leanify.recheck", arguments: [doc.uri, e.beginLine] }));
+        if (line === e.beginLine && ["false", "problem", "failed"].includes(n.status))
+          lenses.push(new vscode.CodeLens(range, { title: "Wrong?", command: "leanify.correct", arguments: [doc.uri, e.id],
+            tooltip: "Tell Leanify what it got wrong (e.g. what your notation means) and check again" }));
       } else {
         lenses.push(new vscode.CodeLens(range, { title: `$(verified) ${prefix}Check in Lean`, command: "leanify.checkAtCursor", arguments: [doc.uri, e.beginLine] }));
       }
@@ -174,6 +181,12 @@ function refreshAll() {
       if (!n || !r) continue;
       icons[n.status === "fully_certified" ? "ok" : n.status === "false" || n.status === "failed" ? "bad" : "partial"].push(...lines);
       if (n.status === "stale") continue; // out of date: no diagnostics from it
+      if (n.status === "disputed") {
+        const l = Math.max(0, (e.disputed?.line ?? e.beginLine) - 1);
+        diags.push(mkDiag(new vscode.Range(l, 0, l, doc.lineAt(Math.min(l, doc.lineCount - 1)).text.length),
+          `Leanify said: ${verdictLabel(r)}. You dispute this, so it is not counted as certified.`, vscode.DiagnosticSeverity.Information));
+        continue;
+      }
       const at = (texLine: number) => {
         const l = Math.min(Math.max(texLine - 1, 0), doc.lineCount - 1);
         const text = doc.lineAt(l);
@@ -254,7 +267,7 @@ async function checkAtCursor(ctx: vscode.ExtensionContext, uri: vscode.Uri | und
   if (!conf) return;
   try {
     const result = await runOne(ctx, doc, env, conf, { force, title: `Leanify: checking ${env.displayKind}${env.label ? ` ${env.label}` : ""}` });
-    if (result) showResult(result, env.body);
+    if (result) showResult(result, env.body, { disputed: env.disputed?.text });
   } catch (e: any) {
     await reportError(e);
   }
@@ -306,6 +319,69 @@ async function reportError(e: any) {
   const pick = await vscode.window.showErrorMessage(`Leanify: ${msg}`, ...(keyish ? ["Choose model provider"] : []), "Show log");
   if (pick === "Choose model provider") vscode.commands.executeCommand("leanify.chooseProvider");
   else if (pick === "Show log") output.show();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Telling Leanify it is wrong: notes and disputes are LaTeX comments in the paper itself.
+
+async function resolveTarget(uri?: vscode.Uri, id?: string): Promise<{ doc: vscode.TextDocument; env: TexEnv } | undefined> {
+  const doc = uri ? await vscode.workspace.openTextDocument(uri) : vscode.window.activeTextEditor?.document;
+  if (!doc || !isTex(doc)) { vscode.window.showWarningMessage("Leanify: open a .tex file first."); return; }
+  const tex = parseTex(doc.getText());
+  const env = id ? tex.envs.find((e) => e.id === id)
+    : envAtLine(tex, (vscode.window.activeTextEditor?.selection.active.line ?? 0) + 1);
+  if (!env) { vscode.window.showWarningMessage("Leanify: could not find that result in the file (was it edited?)."); return; }
+  return { doc, env };
+}
+
+/** Insert a comment line just above the result's \begin line, with the same indentation. */
+async function insertAbove(doc: vscode.TextDocument, env: TexEnv, comment: string) {
+  const line = doc.lineAt(env.beginLine - 1);
+  const indent = line.text.slice(0, line.firstNonWhitespaceCharacterIndex);
+  const edit = new vscode.WorkspaceEdit();
+  edit.insert(doc.uri, new vscode.Position(env.beginLine - 1, 0), `${indent}${comment.replace(/[\r\n]+/g, " ")}\n`);
+  await vscode.workspace.applyEdit(edit);
+}
+
+async function correct(ctx: vscode.ExtensionContext, uri?: vscode.Uri, id?: string) {
+  const t = await resolveTarget(uri, id);
+  if (!t) return;
+  const text = await vscode.window.showInputBox({
+    title: "What did Leanify get wrong?",
+    prompt: "Explain it as you would to a colleague, e.g. what your notation means. Saved as a % leanify: comment above the result (invisible in the PDF), then the result is checked again.",
+    placeHolder: "e.g. a \\preceq b means a divides b and a < b, as defined in the paragraph before Lemma 3",
+    ignoreFocusOut: true,
+  });
+  if (!text?.trim()) return;
+  const scope = await vscode.window.showQuickPick([
+    { label: "This result only", description: "% leanify: ...", all: false },
+    { label: "The whole paper", description: "% leanify(all): ... (every result is checked against it; the others become out of date)", all: true },
+  ], { title: "Where does this apply?" });
+  if (!scope) return;
+  await insertAbove(t.doc, t.env, `% leanify${scope.all ? "(all)" : ""}: ${text.trim()}`);
+  const env = parseTex(t.doc.getText()).envs.find((e) => e.id === t.env.id);
+  if (env) await checkAtCursor(ctx, t.doc.uri, env.beginLine, true);
+}
+
+async function dispute(uri?: vscode.Uri, id?: string) {
+  const t = await resolveTarget(uri, id);
+  if (!t) return;
+  if (t.env.disputed) {
+    const pick = await vscode.window.showInformationMessage(`Leanify: you already dispute this verdict${t.env.disputed.text ? ` ("${t.env.disputed.text}")` : ""}.`, "Withdraw the dispute");
+    if (pick) {
+      const edit = new vscode.WorkspaceEdit();
+      edit.delete(t.doc.uri, t.doc.lineAt(t.env.disputed.line - 1).rangeIncludingLineBreak);
+      await vscode.workspace.applyEdit(edit);
+    }
+    return;
+  }
+  const reason = await vscode.window.showInputBox({
+    title: "Dispute Leanify's verdict",
+    prompt: "Why is the verdict wrong? (optional) Saved as a % leanify-disputed: comment. The result is then shown as disputed, never as certified, and is not checked again. To have Leanify try again with your explanation, use 'This is wrong…' instead.",
+    ignoreFocusOut: true,
+  });
+  if (reason === undefined) return;
+  await insertAbove(t.doc, t.env, `% leanify-disputed: ${reason.trim()}`.trimEnd());
 }
 
 // ---------------------------------------------------------------------------------------------

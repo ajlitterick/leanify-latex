@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.0
+
+- The running text of the paper is sent with each check: the paragraphs just before the result, and
+  earlier paragraphs that introduce notation in passing ("we write ... if ..."), within a size budget.
+  The model is told that the paper's own definitions override standard usage, and to be careful
+  before calling a statement false when the notation could be read another way.
+- Author notes: `% leanify: ...` comments explain notation or intent, for one result or (in the
+  preamble, or as `% leanify(all):`) for the whole paper. "This is wrong…" in the result panel, and a
+  "Wrong?" link on failed results, write a note and re-check.
+- Disputes: `% leanify-disputed: ...` marks a verdict you believe is wrong; it is shown as disputed,
+  never certified, in the editor and the blueprint.
+- Results are marked out of date when their notes or the notation defined in the text change.
+
 ## 0.3.0
 
 - Proofs given later in the paper: `\begin{proof}[Proof of Theorem~\ref{thm:main}]` is attached to the

@@ -13,6 +13,7 @@ export type NodeStatus =
   | "problem"           // step failed / statement only
   | "false"             // counterexample verified
   | "failed"            // could not formalise / rejected
+  | "disputed"          // the author disputes the verdict (% leanify-disputed:); never certified
   | "unchecked"
   | "definition";
 
@@ -38,13 +39,13 @@ export interface Blueprint { file: string; nodes: BpNode[]; edges: BpEdge[]; cou
 
 const STATUS_TEXT: Record<NodeStatus, string> = {
   fully_certified: "fully certified", certified: "certified, assuming unchecked results", stale: "out of date",
-  problem: "problem found", false: "statement is false", failed: "could not formalise", unchecked: "not checked", definition: "definition",
+  problem: "problem found", false: "statement is false", failed: "could not formalise", disputed: "disputed by the author", unchecked: "not checked", definition: "definition",
 };
 export const statusText = (s: NodeStatus) => STATUS_TEXT[s];
 /** Fits inside a graph node (with " · proof later"). */
 const SHORT_STATUS: Record<NodeStatus, string> = {
   fully_certified: "fully certified", certified: "certified, assumes others", stale: "out of date",
-  problem: "problem found", false: "false", failed: "not formalised", unchecked: "not checked", definition: "definition",
+  problem: "problem found", false: "false", failed: "not formalised", disputed: "disputed by you", unchecked: "not checked", definition: "definition",
 };
 
 function shortName(e: TexEnv): string {
@@ -81,6 +82,10 @@ export function buildBlueprint(
     else if (r.verdict === "step_failed" || r.verdict === "statement_only") {
       status = "problem"; detail = r.firstProblem ? `problem at line ${r.firstProblem.tex_line}: ${r.firstProblem.kind.replace(/_/g, " ")}` : "proof not completed";
     } else { status = "failed"; detail = r.verdict === "rejected" ? "rejected by verification" : "could not formalise"; }
+    if (r && e.disputed) {
+      detail = `you dispute Leanify's verdict (${detail})${e.disputed.text ? `: ${e.disputed.text}` : ""}`;
+      status = "disputed";
+    }
     nodes.set(e.id, {
       id: e.id, name: envDisplayName(e), short: shortName(e), kind: e.kind, role: e.role, line: e.beginLine,
       proofLine: e.proof?.beginLine, proofDeferred: !!e.proof?.deferred, statement: e.body, status, detail, result: r, missing: [],
@@ -202,6 +207,7 @@ export const STYLE: Record<NodeStatus, { fill: string; stroke: string; sym: stri
   problem: { fill: "#ffe3c4", stroke: "#d46a00", sym: "!" },
   false: { fill: "#fbd5d5", stroke: "#c62828", sym: "✘" },
   failed: { fill: "#f1dede", stroke: "#8e4b4b", sym: "?" },
+  disputed: { fill: "#e7e1f5", stroke: "#6a4fa3", sym: "⚑" },
   unchecked: { fill: "#eeeeee", stroke: "#8a8a8a", sym: "○" },
   definition: { fill: "#ffffff", stroke: "#1f5fa8", sym: "≔" },
 };
@@ -267,7 +273,7 @@ ${nodes}
 }
 
 export function renderBlueprintHtml(bp: Blueprint, opts: { interactive: boolean; cspSource?: string; nonce?: string }): string {
-  const order: NodeStatus[] = ["fully_certified", "certified", "stale", "problem", "false", "failed", "unchecked"];
+  const order: NodeStatus[] = ["fully_certified", "certified", "stale", "problem", "false", "failed", "disputed", "unchecked"];
   const results = bp.nodes.filter((n) => n.role === "result");
   const summary = order.filter((s) => bp.counts[s]).map((s) => `<span class="pill" style="border-color:${STYLE[s].stroke};background:${STYLE[s].fill}">${STYLE[s].sym} ${bp.counts[s]} ${esc(statusText(s))}</span>`).join(" ");
   const legend = order.concat(["definition"]).map((s) => `<span class="lg"><svg width="26" height="16"><rect x="1" y="1" width="24" height="14" rx="4" fill="${STYLE[s].fill}" stroke="${STYLE[s].stroke}"${STYLE[s].dash ? ` stroke-dasharray="${STYLE[s].dash}"` : ""}/></svg>${STYLE[s].sym} ${esc(statusText(s))}</span>`).join("")
@@ -367,6 +373,6 @@ export function renderDot(bp: Blueprint): string {
 export function renderText(bp: Blueprint): string {
   const rows = bp.nodes.filter((n) => n.role === "result").sort((a, b) => a.line - b.line)
     .map((n) => `${STYLE[n.status].sym} ${String(n.line).padStart(5)}  ${n.name}${n.proofDeferred ? ` (proof at line ${n.proofLine})` : ""}\n         ${n.detail}`);
-  const order: NodeStatus[] = ["fully_certified", "certified", "stale", "problem", "false", "failed", "unchecked"];
+  const order: NodeStatus[] = ["fully_certified", "certified", "stale", "problem", "false", "failed", "disputed", "unchecked"];
   return rows.join("\n") + "\n\n" + order.filter((s) => bp.counts[s]).map((s) => `${bp.counts[s]} ${statusText(s)}`).join(", ");
 }

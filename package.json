@@ -2,7 +2,7 @@
   "name": "leanify",
   "displayName": "Leanify",
   "description": "Check the theorem under your cursor in a LaTeX file with Lean 4 + Mathlib: get a machine-checked certificate, or the first line where the argument breaks. Works with Claude, OpenAI, Gemini, OpenRouter, DeepSeek, Mistral or local models; Lean can run locally or on a remote machine.",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "publisher": "local",
   "license": "MIT",
   "engines": {
@@ -73,6 +73,16 @@
         "title": "Show blueprint (dependency graph)",
         "category": "Leanify",
         "icon": "$(type-hierarchy)"
+      },
+      {
+        "command": "leanify.correct",
+        "title": "This result's verdict is wrong: explain and re-check",
+        "category": "Leanify"
+      },
+      {
+        "command": "leanify.dispute",
+        "title": "Dispute the verdict of the result at the cursor",
+        "category": "Leanify"
       }
     ],
     "menus": {

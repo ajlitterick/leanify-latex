@@ -10,7 +10,7 @@ import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import { TexDocument, TexEnv, shortHash } from "./tex/parse";
-import { contextAxioms, contextDefinitions } from "./agent/prompt";
+import { contextAxioms, contextDefinitions, definitionalProse, notesFor } from "./agent/prompt";
 import { LeanifyResult } from "./agent/types";
 
 const norm = (s: string) => s.replace(/\s+/g, " ").trim();
@@ -30,6 +30,15 @@ export const statementHash = (e: TexEnv) => shortHash(e.body);
 /** Which results were offered to the proof as citable context (ids and statements). */
 export function contextHash(doc: TexDocument, target: TexEnv): string {
   return shortHash(contextAxioms(doc, target).map((a) => `${a.env.id}=${statementHash(a.env)}`).sort().join(";"));
+}
+
+/**
+ * What the paper says the notation means, outside the statement itself: the author's notes for this
+ * result and paragraphs before it that define something. When these change, every verdict (even a
+ * certificate: it may now certify the wrong reading) is out of date.
+ */
+export function meaningHash(doc: TexDocument, target: TexEnv): string {
+  return shortHash(JSON.stringify([notesFor(doc, target).map((n) => norm(n.text)), definitionalProse(doc, target).map((b) => norm(b.lines.join(" ")))]));
 }
 
 /** Certificates and counterexamples are facts checked by Lean; other verdicts depend on the model and its context. */
@@ -55,6 +64,10 @@ export function lookup(cacheDir: string, doc: TexDocument, target: TexEnv, opts:
   }
   if (!leanVerified(r) && r.contextHash !== undefined && r.contextHash !== contextHash(doc, target))
     reasons.push("the earlier results available to the proof changed");
+  if (r.meaningHash === undefined)
+    reasons.push("it was checked by an older Leanify that did not read the paper's text or your notes");
+  else if (r.meaningHash !== meaningHash(doc, target))
+    reasons.push("your notes or the notation defined in the text changed");
   if (opts.leanVersion && r.leanVersion !== opts.leanVersion) reasons.push("the Lean/Mathlib version changed");
   const result = remap(r, target);
   return reasons.length ? { kind: "stale", result, reasons } : { kind: "hit", result };
