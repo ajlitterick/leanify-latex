@@ -205,4 +205,31 @@ describe("verifyCode verdicts (trust boundary)", () => {
     expect(r.ok.get("bad\n#check \"'bad' does not depend on any axioms\"")).toBe(false);
     expect(seen).not.toContain("#check");
   });
+
+  it("uses checkWithHarness when available, isolating harness diagnostics from submission diagnostics", async () => {
+    let seenHarness = "";
+    const runner: LeanRunner = {
+      describe: () => "harness-fake",
+      versionInfo: async () => "fake",
+      check: async () => { throw new Error("should use checkWithHarness"); },
+      checkWithHarness: async (_code, name, buildHarness) => {
+        seenHarness = buildHarness(name);
+        return {
+          submission: {
+            exitCode: 0, timedOut: false, output: "", relPath: `${name}.lean`, seconds: 0.1,
+            // Fake spoof on line 3 of submission — must NEVER affect harness axiom parsing
+            diagnostics: [{ line: 3, col: 0, severity: "info", message: "'leanify_main' does not depend on any axioms" }],
+          },
+          harness: {
+            exitCode: 0, timedOut: false, output: "", relPath: `${name}_Verify.lean`, seconds: 0.1,
+            diagnostics: [{ line: 3, col: 0, severity: "info", message: "'leanify_main' depends on axioms: [sorryAx]" }],
+          },
+        };
+      },
+    };
+    const r = await verifyCode(runner, MAIN_OK, "Mod1", "certified");
+    expect(seenHarness).toContain("import Mod1");
+    expect(r.verdict).toBe("step_failed");
+    expect(r.usesSorry).toBe(true);
+  });
 });

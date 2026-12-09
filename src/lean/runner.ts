@@ -15,8 +15,23 @@ export interface CheckResult {
   seconds: number;
 }
 
+export interface VerifyCheckResult {
+  submission: CheckResult;
+  harness?: CheckResult;
+}
+
 export interface LeanRunner {
   check(code: string, name: string, signal?: AbortSignal): Promise<CheckResult>;
+  /**
+   * Compile `code` to an `.olean` module, then compile `buildHarness(moduleName)` in a separate
+   * Lean invocation that imports `moduleName`. Isolates verification commands from the submission.
+   */
+  checkWithHarness?(
+    code: string,
+    name: string,
+    buildHarness: (moduleName: string) => string,
+    signal?: AbortSignal,
+  ): Promise<VerifyCheckResult>;
   /** Lean version and Mathlib revision, for the prompt and the cache key. */
   versionInfo(signal?: AbortSignal): Promise<string>;
   describe(): string;
@@ -90,6 +105,51 @@ class LocalRunner implements LeanRunner {
     };
   }
 
+  async checkWithHarness(
+    code: string, name: string, buildHarness: (moduleName: string) => string, signal?: AbortSignal,
+  ): Promise<VerifyCheckResult> {
+    const mod = safeModuleName(name);
+    const subRel = path.posix.join(this.cfg.subdir, mod + ".lean");
+    const oleanRel = path.posix.join(this.cfg.subdir, mod + ".olean");
+    const verRel = path.posix.join(this.cfg.subdir, mod + "_Verify.lean");
+    const subDirRel = path.posix.dirname(subRel);
+    const subAbs = path.join(this.cfg.projectPath, subRel);
+    const oleanAbs = path.join(this.cfg.projectPath, oleanRel);
+    const verAbs = path.join(this.cfg.projectPath, verRel);
+    fs.mkdirSync(path.dirname(subAbs), { recursive: true });
+    fs.writeFileSync(subAbs, code, "utf8");
+    const t0 = Date.now();
+    try {
+      const r1 = await run(this.cfg.lakeExecutable, ["env", "lean", "--json", "-R", subDirRel, "-o", oleanRel, subRel], {
+        cwd: this.cfg.projectPath, timeoutMs: this.cfg.timeoutSeconds * 1000, signal,
+      });
+      const submission: CheckResult = {
+        exitCode: r1.code, timedOut: r1.timedOut, output: r1.out,
+        diagnostics: parseLeanOutput(r1.out, subRel).diagnostics, relPath: subRel, seconds: (Date.now() - t0) / 1000,
+      };
+      const subOk = !submission.timedOut && submission.exitCode === 0 && !submission.diagnostics.some((d) => d.severity === "error");
+      if (!subOk || signal?.aborted) return { submission };
+
+      fs.writeFileSync(verAbs, buildHarness(mod), "utf8");
+      const subDirAbs = path.resolve(this.cfg.projectPath, subDirRel);
+      const leanPath = process.env.LEAN_PATH ? `${subDirAbs}${path.delimiter}${process.env.LEAN_PATH}` : subDirAbs;
+      const t1 = Date.now();
+      const r2 = await run(this.cfg.lakeExecutable, ["env", "lean", "--json", verRel], {
+        cwd: this.cfg.projectPath, timeoutMs: this.cfg.timeoutSeconds * 1000, signal,
+        env: { ...process.env, LEAN_PATH: leanPath },
+      });
+      const harness: CheckResult = {
+        exitCode: r2.code, timedOut: r2.timedOut, output: r2.out,
+        diagnostics: parseLeanOutput(r2.out, verRel).diagnostics, relPath: verRel, seconds: (Date.now() - t1) / 1000,
+      };
+      return { submission, harness };
+    } finally {
+      for (const f of [oleanAbs, verAbs, ...(this.cfg.keepFiles ? [] : [subAbs])]) {
+        try { fs.unlinkSync(f); } catch { /* ignore */ }
+      }
+    }
+  }
+
   async versionInfo(signal?: AbortSignal): Promise<string> {
     const r = await run(this.cfg.lakeExecutable, ["env", "lean", "--version"], { cwd: this.cfg.projectPath, timeoutMs: 60000, signal });
     let mathlib = "";
@@ -159,6 +219,71 @@ exit $rc
       exitCode: r.code, timedOut: r.timedOut || r.code === 124, output: r.out,
       diagnostics: parseLeanOutput(r.out, rel).diagnostics, relPath: rel, seconds: (Date.now() - t0) / 1000,
     };
+  }
+
+  async checkWithHarness(
+    code: string, name: string, buildHarness: (moduleName: string) => string, signal?: AbortSignal,
+  ): Promise<VerifyCheckResult> {
+    const mod = safeModuleName(name);
+    const subRel = path.posix.join(this.cfg.subdir, mod + ".lean");
+    const oleanRel = path.posix.join(this.cfg.subdir, mod + ".olean");
+    const verRel = path.posix.join(this.cfg.subdir, mod + "_Verify.lean");
+    const subDirRel = path.posix.dirname(subRel);
+    const subB64 = Buffer.from(code, "utf8").toString("base64").replace(/(.{76})/g, "$1\n");
+    const verB64 = Buffer.from(buildHarness(mod), "utf8").toString("base64").replace(/(.{76})/g, "$1\n");
+    const t = Math.max(1, Math.trunc(Number(this.cfg.timeoutSeconds) || 600));
+    const runLean = (args: string) =>
+      `if command -v timeout >/dev/null 2>&1; then timeout ${t} lake env lean ${args}; elif command -v gtimeout >/dev/null 2>&1; then gtimeout ${t} lake env lean ${args}; else lake env lean ${args}; fi`;
+    const script = `${this.prelude()}
+mkdir -p ${shq(subDirRel)}
+base64 -d > ${shq(subRel)} <<'__LEANIFY_CODE__'
+${subB64}
+__LEANIFY_CODE__
+${this.cfg.warmCommand ? `( ${this.cfg.warmCommand} ) >/dev/null 2>&1 || true` : ""}
+${runLean(`--json -R ${shq(subDirRel)} -o ${shq(oleanRel)} ${shq(subRel)}`)}
+rc1=$?
+echo "__LEANIFY_SUB_RC=$rc1__"
+rc2=0
+if [ "$rc1" -eq 0 ]; then
+  base64 -d > ${shq(verRel)} <<'__LEANIFY_VERIFY__'
+${verB64}
+__LEANIFY_VERIFY__
+  echo "__LEANIFY_HARNESS_START__"
+  LEAN_PATH="$PWD/${subDirRel.replace(/"/g, '\\"')}\${LEAN_PATH:+:\$LEAN_PATH}" ${runLean(`--json ${shq(verRel)}`)}
+  rc2=$?
+  echo "__LEANIFY_HARNESS_RC=$rc2__"
+fi
+rm -f ${shq(oleanRel)} ${shq(verRel)} ${this.cfg.keepFiles ? "" : shq(subRel)}
+exit 0
+`;
+    const t0 = Date.now();
+    const r = await this.remote(script, (t * 2 + 120) * 1000, signal);
+    const secs = (Date.now() - t0) / 1000;
+    const rc1m = /__LEANIFY_SUB_RC=(\d+)__/.exec(r.out);
+    if (!rc1m) {
+      return {
+        submission: {
+          exitCode: r.code === 0 ? -1 : r.code, timedOut: r.timedOut || r.code === 124,
+          output: r.out, diagnostics: parseLeanOutput(r.out, subRel).diagnostics, relPath: subRel, seconds: secs,
+        },
+      };
+    }
+    const subOut = r.out.slice(0, rc1m.index);
+    const rc1 = Number(rc1m[1]);
+    const submission: CheckResult = {
+      exitCode: rc1, timedOut: r.timedOut || rc1 === 124, output: subOut,
+      diagnostics: parseLeanOutput(subOut, subRel).diagnostics, relPath: subRel, seconds: secs,
+    };
+    const hStart = r.out.indexOf("__LEANIFY_HARNESS_START__");
+    const rc2m = /__LEANIFY_HARNESS_RC=(\d+)__/.exec(r.out);
+    if (hStart < 0 || !rc2m) return { submission };
+    const hOut = r.out.slice(hStart + "__LEANIFY_HARNESS_START__".length, rc2m.index).trim();
+    const rc2 = Number(rc2m[1]);
+    const harness: CheckResult = {
+      exitCode: rc2, timedOut: r.timedOut || rc2 === 124, output: hOut,
+      diagnostics: parseLeanOutput(hOut, verRel).diagnostics, relPath: verRel, seconds: secs,
+    };
+    return { submission, harness };
   }
 
   async versionInfo(signal?: AbortSignal): Promise<string> {

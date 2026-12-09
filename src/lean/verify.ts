@@ -194,10 +194,35 @@ function makeAxiomAllowlist(opts?: VerifyOptions) {
 }
 
 /**
- * Compile `code` (plus `#print axioms` for the main theorem and, if present, the counterexample
- * and a kernel check that the counterexample actually refutes `leanify_main`) and decide what has
- * actually been proved. Full verdicts (certified/refuted) come only from Lean; `claimed` merely
- * chooses between the partial verdicts when nothing is fully proved.
+ * Build the verification commands (`#print axioms` + optional extra lines) either as a standalone
+ * Lean module importing `moduleName` (isolated harness) or appended after `baseLines` (fallback).
+ */
+function buildVerificationHarness(
+  decls: string[],
+  opts: { moduleName?: string; baseLines?: number; extraLines?: string[] },
+): { text: string; printLines: Set<number>; extraStartLine?: number } {
+  const lines: string[] = [];
+  const offset = opts.baseLines ?? 0;
+  if (opts.moduleName) lines.push(`import ${opts.moduleName}`);
+  lines.push("");
+  const printLines = new Set<number>();
+  for (const d of decls) {
+    lines.push(`#print axioms _root_.${d}`);
+    printLines.add(offset + lines.length);
+  }
+  let extraStartLine: number | undefined;
+  if (opts.extraLines?.length) {
+    extraStartLine = offset + lines.length + 1;
+    lines.push(...opts.extraLines);
+  }
+  return { text: lines.join("\n") + "\n", printLines, extraStartLine };
+}
+
+/**
+ * Compile `code` and verify `leanify_main` (and, if present, `leanify_counterexample` plus a
+ * kernel check that it refutes `leanify_main`). When the runner supports `checkWithHarness`, the
+ * verifier runs in a separate Lean file importing the compiled submission so nothing in the
+ * submission can interfere with `#print axioms` or the refutation check.
  */
 export async function verifyCode(
   runner: LeanRunner, code: string, name: string, claimed: Verdict, signal?: AbortSignal, opts?: VerifyOptions,
@@ -208,33 +233,57 @@ export async function verifyCode(
 
   const clean = stripLeanComments(code);
   const hasCex = new RegExp(`\\btheorem\\s+${COUNTEREXAMPLE}\\b`).test(clean);
-  const trimmed = code.replace(/\s*$/, "");
-  const baseLines = trimmed.split("\n").length;
-  const extraLines: string[] = [""];
-  const printLines = new Set<number>();
-  const addLine = (l: string, isPrint = false) => {
-    extraLines.push(l);
-    if (isPrint) printLines.add(baseLines + extraLines.length);
-  };
-  addLine(`#print axioms _root_.${MAIN}`, true);
-  let refutesLine: number | undefined;
-  if (hasCex) {
-    addLine(`#print axioms _root_.${COUNTEREXAMPLE}`, true);
-    refutesLine = baseLines + extraLines.length + 1;
-    addLine(`set_option linter.unusedTactic false in set_option linter.unreachableTactic false in`);
-    addLine(
-      `private theorem _leanify_verify_refutes : False := by ` +
+  const decls = hasCex ? [MAIN, COUNTEREXAMPLE] : [MAIN];
+  const refutationLines = hasCex ? [
+    `set_option linter.unusedTactic false in set_option linter.unreachableTactic false in`,
+    `private theorem _leanify_verify_refutes : False := by ` +
       `first | exact _root_.${COUNTEREXAMPLE} _root_.${MAIN} ` +
       `| exact _root_.${COUNTEREXAMPLE} (@_root_.${MAIN}) ` +
       `| (apply _root_.${COUNTEREXAMPLE}; intros; apply _root_.${MAIN} <;> assumption)`,
-    );
-  }
-  const full = trimmed + "\n" + extraLines.join("\n") + "\n";
+  ] : undefined;
 
-  const check = await runner.check(full, name, signal);
+  let check: CheckResult;
+  let axiomCheck: CheckResult;
+  let printLines: Set<number>;
+  let refutesLine: number | undefined;
+  let refutesFailed = false;
+
+  if (runner.checkWithHarness) {
+    let harnessMeta: { printLines: Set<number>; extraStartLine?: number } = { printLines: new Set() };
+    const both = await runner.checkWithHarness(code, name, (mod) => {
+      const h = buildVerificationHarness(decls, { moduleName: mod, extraLines: refutationLines });
+      harnessMeta = h;
+      return h.text;
+    }, signal);
+    const sub = both.submission;
+    const har = both.harness;
+    printLines = harnessMeta.printLines;
+    refutesLine = harnessMeta.extraStartLine;
+    axiomCheck = har ?? sub;
+    const harErrors = har?.diagnostics.filter((d) => d.severity === "error") ?? [];
+    refutesFailed = !!(hasCex && refutesLine !== undefined && harErrors.some((e) => e.line >= refutesLine!));
+    // Combine submission + harness results for reporting while keeping submission diagnostics cleanly separated.
+    check = har ? {
+      exitCode: sub.exitCode !== 0 ? sub.exitCode : har.exitCode,
+      timedOut: sub.timedOut || har.timedOut,
+      output: [sub.output, har.output].filter(Boolean).join("\n"),
+      diagnostics: [...sub.diagnostics, ...har.diagnostics],
+      relPath: sub.relPath,
+      seconds: sub.seconds + har.seconds,
+    } : sub;
+  } else {
+    const trimmed = code.replace(/\s*$/, "");
+    const h = buildVerificationHarness(decls, { baseLines: trimmed.split("\n").length, extraLines: refutationLines });
+    printLines = h.printLines;
+    refutesLine = h.extraStartLine;
+    check = await runner.check(trimmed + "\n" + h.text, name, signal);
+    axiomCheck = check;
+    refutesFailed = !!(hasCex && refutesLine !== undefined && check.diagnostics.some((d) => d.severity === "error" && d.line >= refutesLine!));
+  }
+
   const errors = check.diagnostics.filter((d) => d.severity === "error");
   const compiled = !check.timedOut && check.exitCode === 0 && errors.length === 0;
-  const axiomsMap = parseAxiomsFromDiagnostics(check.diagnostics, printLines);
+  const axiomsMap = parseAxiomsFromDiagnostics(axiomCheck.diagnostics, printLines);
   const axioms = axiomsMap.get(MAIN) ?? [];
   const cexAxioms = axiomsMap.get(COUNTEREXAMPLE);
   const usesSorry = axioms.includes("sorryAx");
@@ -244,7 +293,7 @@ export async function verifyCode(
 
   if (check.timedOut) issues.push("Lean timed out");
   if (check.exitCode === 255 || check.exitCode === -1) issues.push(`could not run Lean (exit ${check.exitCode}): ${check.output.slice(0, 300)}`);
-  if (refutesLine !== undefined && errors.some((e) => e.line >= refutesLine!))
+  if (refutesFailed)
     issues.push(`${COUNTEREXAMPLE} does not refute ${MAIN} (it must prove ¬ (<statement of ${MAIN}>))`);
   for (const e of errors.slice(0, 5)) issues.push(`Lean error at line ${e.line}: ${e.message.split("\n")[0]}`);
   if (compiled && !axiomsMap.has(MAIN)) issues.push(`could not read the axioms of ${MAIN}`);
@@ -406,18 +455,29 @@ export async function verifyStrengthenings(
   }
   if (!validKeys.length) return { ok, issues };
 
-  const trimmed = code.replace(/\s*$/, "");
-  const baseLines = trimmed.split("\n").length;
-  const extraLines: string[] = [""];
-  const printLines = new Set<number>();
-  for (const k of validKeys) {
-    extraLines.push(`#print axioms _root_.${k}`);
-    printLines.add(baseLines + extraLines.length);
+  let axiomCheck: CheckResult;
+  let printLines: Set<number>;
+  let compiled: boolean;
+  if (runner.checkWithHarness) {
+    let harnessLines = new Set<number>();
+    const both = await runner.checkWithHarness(code, name, (mod) => {
+      const h = buildVerificationHarness(validKeys, { moduleName: mod });
+      harnessLines = h.printLines;
+      return h.text;
+    }, signal);
+    printLines = harnessLines;
+    const subOk = !both.submission.timedOut && both.submission.exitCode === 0 && !both.submission.diagnostics.some((d) => d.severity === "error");
+    const harOk = !!both.harness && !both.harness.timedOut && both.harness.exitCode === 0 && !both.harness.diagnostics.some((d) => d.severity === "error");
+    compiled = subOk && harOk;
+    axiomCheck = both.harness ?? both.submission;
+  } else {
+    const trimmed = code.replace(/\s*$/, "");
+    const h = buildVerificationHarness(validKeys, { baseLines: trimmed.split("\n").length });
+    printLines = h.printLines;
+    axiomCheck = await runner.check(trimmed + "\n" + h.text, name, signal);
+    compiled = !axiomCheck.timedOut && axiomCheck.exitCode === 0 && !axiomCheck.diagnostics.some((d) => d.severity === "error");
   }
-  const full = trimmed + "\n" + extraLines.join("\n") + "\n";
-  const check = await runner.check(full, name, signal);
-  const ax = parseAxiomsFromDiagnostics(check.diagnostics, printLines);
-  const compiled = !check.timedOut && check.exitCode === 0 && !check.diagnostics.some((d) => d.severity === "error");
+  const ax = parseAxiomsFromDiagnostics(axiomCheck.diagnostics, printLines);
   const { okAxioms } = makeAxiomAllowlist(opts);
   for (const k of validKeys) {
     const a = ax.get(k);
