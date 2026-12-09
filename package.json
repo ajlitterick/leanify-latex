@@ -388,6 +388,7 @@
     "watch": "node esbuild.mjs --watch",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "test:lean": "vitest run test/adversarial.integration.test.ts",
     "package": "node esbuild.mjs --production && vsce package --no-dependencies --allow-missing-repository"
   },
   "devDependencies": {
