@@ -1,0 +1,5 @@
+node_modules/
+dist/
+*.vsix
+.leanify/
+leanify.config.json

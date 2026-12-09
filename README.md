@@ -1,0 +1,153 @@
+# Leanify
+
+**Check in Lean** for LaTeX. Put the cursor in a `theorem`, `lemma`, `proposition`, `corollary` or
+`claim` in a `.tex` file, or in its proof, and click **Check in Lean**. Leanify will:
+
+- formalise the statement **and your proof** in Lean 4 + Mathlib, following your argument step by step;
+- return a **certificate**: a Lean proof with no `sorry` and only the standard axioms (`propext`,
+  `Classical.choice`, `Quot.sound`), checked independently by Leanify, **or**
+- point at the **first line of your proof that fails**, saying what kind of problem it is: a false step,
+  a gap, an unjustified step, or Mathlib not having the needed results yet; or prove the statement
+  **false** with a counterexample checked in Lean;
+- recompile without each hypothesis to find the ones your proof **never needs**;
+- optionally (`leanify.explore`) look for **stronger versions**, such as weaker hypotheses or a
+  stronger conclusion. Each one is proved in Lean before it is marked as verified.
+
+Leanify works with **any capable model**: Claude (through the Claude Code CLI or the Anthropic API),
+OpenAI, Google Gemini, OpenRouter, DeepSeek, Mistral, or a model on your own hardware (Ollama, vLLM,
+LM Studio, or any OpenAI-compatible server). **Lean** can run on this computer or on another machine
+over SSH.
+
+## Getting started
+
+1. **Choose a model:** run *Leanify: Choose model provider* from the Command Palette. API keys are stored in
+   your operating system's keychain (VS Code Secret Storage), never in settings files.
+2. **Tell Leanify where Lean runs:** run *Leanify: Configure Lean*. You need a Lean 4 project that depends on
+   Mathlib. If you don't have one:
+   ```
+   lake new mathproject math && cd mathproject && lake exe cache get
+   ```
+3. Run *Leanify: Test Lean connection*.
+4. Open a `.tex` file and click **Check in Lean** above a result (or press `Ctrl+Alt+L` inside it).
+
+A guided version of these steps is in *Help → Get Started → Get started with Leanify*.
+
+## Model providers
+
+| `leanify.provider` | Sign-in | Notes |
+|---|---|---|
+| `claude-code` | the `claude` CLI, logged in | uses your Claude plan; nothing to configure in Leanify |
+| `anthropic` | an API key, `ANTHROPIC_API_KEY`, or `ant auth login` | `leanify.anthropic.model` (default `claude-opus-5-5`), `.effort` |
+| `openai` + `leanify.openai.preset` | a provider API key | presets: `openai`, `openrouter`, `gemini`, `deepseek`, `mistral`, `ollama`, `custom` (set `leanify.openai.baseUrl`) |
+
+For the `openai` provider, set `leanify.openai.model` to the model name your provider uses. The model
+**must support tool (function) calling**. Strong reasoning models do much better: formalising real
+mathematics is hard, and small local models will often end with "could not formalise".
+
+**Soundness does not depend on the model.** A weaker model certifies fewer results; it cannot certify a
+wrong proof, because the verdict comes from Lean (see below). The one thing no model choice fixes is
+**whether the Lean statement says what you meant**, so always read the side-by-side panel.
+
+### What is sent to the provider
+
+The theorem being checked, its proof, the statements of earlier results and definitions in the same file,
+and the macros from your preamble. Leanify sends nothing else from your disk. Lean's compiler messages
+on the model's own attempts go back to the model. If your work is confidential, use a local model or
+check your provider's data policy.
+
+## How it works
+
+```
+.tex ─► parse result + proof + context ─► model (any provider)
+                                            │  tools: ONLY lean_check and submit
+                                            ▼
+                              Lean runner: `lake env lean --json`, locally or over ssh
+◄── verdict, recomputed by Leanify from Lean's own output (the model's claims are never trusted)
+```
+
+- **The model has exactly two tools.** `lean_check` compiles a Lean file. `submit` hands in the result.
+  It cannot read or write your files or run commands. With the Claude Code CLI it runs with all built-in
+  tools disabled.
+- **Trust boundary.** On `submit`, Leanify recompiles the code and runs `#print axioms leanify_main`.
+  Only Lean's answer can produce *certified* or *refuted*. The code is also scanned for ways to fake a
+  proof: extra `axiom`s, `native_decide`, `implemented_by`, metaprogramming, `#exit`, and non-Mathlib
+  imports. A claim that doesn't match Lean's output is sent back to the model to fix. If the model keeps
+  insisting, its claim is downgraded.
+- **Other results** of the paper may be used as axioms in `Leanify.Context`, named after their
+  `\label`s. The verdict says which ones were used (for example "certified, assuming 1 other result").
+  Their Lean statements are shown so you can check them too. A result becomes **fully certified** once
+  everything it assumed is fully certified as well (see the blueprint below).
+- **Proofs given later.** A proof titled `[Proof of Theorem~\ref{thm:main}]` (or `\cref`, `\autoref`)
+  belongs to that theorem wherever it appears, so a theorem stated in the introduction and proved in
+  Section 5 is checked against its real proof. A title such as "Proof of the Main Theorem" also works when
+  it matches the theorem's `[title]`. Otherwise a proof belongs to the result just before it, and Leanify
+  refuses to guess when that result already has a proof.
+- **No circular reasoning.** The proof may use results stated before it (for a proof given later, that
+  includes the preliminary lemmas in between) and anything it cites. It is never offered results that
+  cite it, directly or indirectly, nor, before its proof appears, a theorem whose proof comes later (or
+  anything relying on that theorem).
+
+## Lean settings
+
+| Setting | Meaning |
+|---|---|
+| `leanify.runner.mode` | `local` or `ssh` |
+| `leanify.runner.projectPath` | the Lean + Mathlib project (a remote path in ssh mode; `~` allowed) |
+| `leanify.runner.subdir` | the folder inside the project where Leanify writes temporary `.lean` files (deleted after each compile) |
+| `leanify.runner.host` | ssh host or alias (key-based login: no password prompt) |
+| `leanify.runner.sshExecutable` | the ssh binary (on Windows: `C:\Windows\System32\OpenSSH\ssh.exe`) |
+| `leanify.runner.preamble` | shell commands run before Lean in the project, e.g. to put `elan` on `PATH` |
+| `leanify.runner.warmCommand` | optional command run before each compile (e.g. a Mathlib cache warmer) |
+| `leanify.runner.timeoutSeconds` | time limit for one compile |
+
+Mathlib needs several GB of RAM to load. A desktop or server reached over SSH is often nicer than
+compiling on a laptop. SSH mode needs no scp or shared drive: each file travels over the ssh session itself.
+
+## Using it
+
+- A CodeLens above each result (and above a proof given later): **Check in Lean**. Afterwards it shows
+  the verdict (click for details) and **Re-check**, which ignores the cache.
+- Problems panel: the first failing step, redundant hypotheses, and verified strengthenings.
+- Gutter icons: green means fully certified; amber means certified assuming unchecked results, out of
+  date, or a problem; red means false or could not be formalised.
+- **Blueprint** (the graph button in the editor title, or *Leanify: Show blueprint*): the dependency
+  graph of the paper's results, coloured by status. Solid green arrows are dependencies the Lean proof
+  actually used; dashed ones are only cited in the text. Click a result to jump to it. Buttons check a
+  single result, everything unchecked (in dependency order, after a confirmation), or just what a result
+  still assumes. *Export HTML* writes a standalone page you can share.
+- **Cache.** Results are kept in `.leanify/cache/` next to the `.tex` file and reappear when you reopen
+  it. A result is reused as long as its own statement and proof, the macros and the definitions are
+  unchanged: editing elsewhere, or adding lines, does not invalidate it. If the statement of a result its
+  Lean proof used changes, it is marked **out of date**. Certificates and counterexamples are reused
+  whichever model found them; an inconclusive verdict is redone with a different model, or when the
+  results available to the proof change.
+- `.leanify/jobs/<id>/` keeps the prompt, every Lean attempt and the final result (a `.gitignore` is
+  created for you).
+- Cost: for API providers, token counts (and a cost estimate for Claude models) are shown in the result
+  panel. `leanify.agent.maxTurns` and `leanify.agent.timeoutMinutes` limit each check.
+
+## Command line
+
+The same pipeline runs without VS Code. The configuration goes in `leanify.config.json`, with the same
+shape as the settings: `{"runner": {...}, "agent": {...}, "anthropic": {...}, "openai": {...}}`. API keys
+come from the environment.
+
+```
+node dist/cli.js test-connection
+node dist/cli.js check paper.tex:120 [--provider anthropic|openai|claude-code] [--preset gemini] [--model M] [--no-cache] [--json]
+node dist/cli.js blueprint paper.tex [--html out.html] [--dot out.dot] [--json]   # status of every result; runs nothing
+node dist/cli.js verify Foo.lean [--claimed certified]     # run the trust-boundary checks on a file
+node dist/cli.js probe Foo.lean h1 h2                      # which hypotheses are redundant
+```
+
+## Development
+
+```
+npm install
+npm run build      # esbuild -> dist/extension.js, dist/mcpServer.js, dist/cli.js
+npm test           # unit tests, including the agent loops against mock API servers
+npm run package    # minified build -> leanify-<version>.vsix
+```
+
+The prompts are in `prompts/system.md` (the main check) and `prompts/explore.md` (strengthenings).
+They are provider-neutral.

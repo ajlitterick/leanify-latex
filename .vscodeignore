@@ -1,0 +1,10 @@
+src/**
+test/**
+node_modules/**
+**/*.map
+.leanify/**
+leanify.config.json
+esbuild.mjs
+tsconfig.json
+.gitignore
+PUBLISHING.md

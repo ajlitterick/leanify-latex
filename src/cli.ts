@@ -1,0 +1,130 @@
+// Command-line front end, for development and scripting (usage text below).
+
+import * as fs from "fs";
+import * as path from "path";
+import { mergeConfig, LeanifyConfig, secretsFromEnv, configProblem, describeAgent, ProviderId } from "./config";
+import { makeRunner } from "./lean/runner";
+import { verifyCode, probeUnused, Verdict } from "./lean/verify";
+import { formatDiagnostics } from "./lean/diagnostics";
+import { runCheck, verdictLabel } from "./pipeline";
+import { parseTex } from "./tex/parse";
+import { cacheDirFor } from "./cache";
+import { buildBlueprint, renderBlueprintHtml, renderDot, renderText } from "./blueprint";
+
+const USAGE = `usage:
+  leanify check FILE.tex:LINE [--no-cache] [--json]
+  leanify blueprint FILE.tex [--html OUT.html] [--dot OUT.dot] [--json]
+                                             status of every result from the cache (runs nothing)
+  leanify test-connection
+  leanify verify FILE.lean [--claimed certified]
+  leanify probe FILE.lean h1 h2 ...          recompile without each hypothesis
+common options:
+  --config cfg.json        default: ./leanify.config.json if present (same shape as the settings:
+                           {"runner": {...}, "agent": {...}, "anthropic": {...}, "openai": {...}})
+  --provider P             claude-code | anthropic | openai
+  --preset NAME            OpenAI-compatible preset: openai, openrouter, gemini, deepseek, mistral, ollama, custom
+  --model M                model for the chosen provider
+API keys come from the environment: ANTHROPIC_API_KEY (or an \`ant auth login\` profile),
+OPENAI_API_KEY, OPENROUTER_API_KEY, GEMINI_API_KEY, DEEPSEEK_API_KEY, MISTRAL_API_KEY.`;
+
+function usage(): never {
+  console.error(USAGE);
+  process.exit(2);
+}
+
+function opt(args: string[], name: string): string | undefined {
+  const i = args.indexOf(name);
+  return i >= 0 ? args[i + 1] : undefined;
+}
+
+function loadConfig(args: string[]): LeanifyConfig {
+  const p = opt(args, "--config") ?? (fs.existsSync("leanify.config.json") ? "leanify.config.json" : undefined);
+  const cfg = mergeConfig(p ? JSON.parse(fs.readFileSync(p, "utf8")) : {});
+  const provider = opt(args, "--provider");
+  if (provider) cfg.agent.provider = provider as ProviderId;
+  const preset = opt(args, "--preset");
+  if (preset) cfg.openai.preset = preset as any;
+  const model = opt(args, "--model");
+  if (model) {
+    if (cfg.agent.provider === "anthropic") cfg.anthropic.model = model;
+    else if (cfg.agent.provider === "openai") cfg.openai.model = model;
+    else cfg.claudeCode.model = model;
+  }
+  return cfg;
+}
+
+async function main() {
+  const [cmd, ...args] = process.argv.slice(2);
+  if (cmd === "blueprint") {
+    const texFile = path.resolve(args[0] ?? usage());
+    const doc = parseTex(fs.readFileSync(texFile, "utf8"));
+    const bp = buildBlueprint(doc, path.basename(texFile), cacheDirFor(path.dirname(texFile)));
+    for (const p of doc.orphanProofs) console.error(`warning: proof at lines ${p.beginLine}-${p.endLine} not attributed: ${p.reason}`);
+    const html = opt(args, "--html"), dot = opt(args, "--dot");
+    if (html) { fs.writeFileSync(html, renderBlueprintHtml(bp, { interactive: false }), "utf8"); console.error(`wrote ${html}`); }
+    if (dot) { fs.writeFileSync(dot, renderDot(bp), "utf8"); console.error(`wrote ${dot}`); }
+    if (args.includes("--json")) console.log(JSON.stringify({ ...bp, nodes: bp.nodes.map(({ result, ...n }) => ({ ...n, verdict: result?.verdict })) }, null, 2));
+    else console.log(renderText(bp));
+    return;
+  }
+  const cfg = loadConfig(args);
+  const runner = makeRunner(cfg.runner);
+  const ac = new AbortController();
+  process.on("SIGINT", () => ac.abort());
+
+  if (cmd === "test-connection") {
+    console.log(`runner: ${runner.describe()}`);
+    console.log(await runner.versionInfo());
+    const r = await runner.check("import Mathlib\n\nexample : (2 : ℕ) + 2 = 4 := by norm_num\n#check Nat.Prime\n", "LeanifySmoke");
+    console.log(`smoke test: exit ${r.exitCode} in ${r.seconds.toFixed(1)}s\n${formatDiagnostics(r.diagnostics)}`);
+    process.exit(r.exitCode === 0 ? 0 : 1);
+  }
+
+  if (cmd === "verify") {
+    const file = args[0] ?? usage();
+    const ci = args.indexOf("--claimed");
+    const claimed = (ci >= 0 ? args[ci + 1] : "certified") as Verdict;
+    const out = await verifyCode(runner, fs.readFileSync(file, "utf8"), "LeanifyVerify", claimed);
+    console.log(JSON.stringify({ verdict: out.verdict, axioms: out.axioms, contextUsed: out.contextUsed, issues: out.issues }, null, 2));
+    process.exit(out.verdict === claimed ? 0 : 1);
+  }
+
+  if (cmd === "probe") {
+    const file = args[0] ?? usage();
+    const hyps = args.slice(1).filter((a) => !a.startsWith("--") && a !== args[args.indexOf("--config") + 1]);
+    const red = await probeUnused(runner, fs.readFileSync(file, "utf8"), "LeanifyProbe", hyps, undefined, console.log);
+    console.log(`redundant: ${red.join(", ") || "none"}`);
+    return;
+  }
+
+  if (cmd === "check") {
+    const spec = args[0] ?? usage();
+    const m = /^(.*):(\d+)$/.exec(spec);
+    if (!m) usage();
+    const texFile = path.resolve(m[1]);
+    const secrets = secretsFromEnv(cfg);
+    const problem = configProblem(cfg, secrets);
+    if (problem) { console.error(problem); process.exit(2); }
+    const result = await runCheck({
+      texText: fs.readFileSync(texFile, "utf8"), texFile, line: +m[2], config: cfg, secrets,
+      workDir: path.dirname(texFile), extensionRoot: path.resolve(__dirname, ".."), nodeExecutable: process.execPath,
+      log: (s) => console.error(`[leanify] ${s}`), signal: ac.signal, useCache: !args.includes("--no-cache"),
+    });
+    if (args.includes("--json")) { console.log(JSON.stringify(result, null, 2)); return; }
+    console.log(`\n== ${result.env.displayName}: ${verdictLabel(result)}${result.fromCache ? " (cached)" : ""}`);
+    console.log(result.summary);
+    if (result.firstProblem) console.log(`First problem (line ${result.firstProblem.tex_line}, ${result.firstProblem.kind}): ${result.firstProblem.explanation}`);
+    if (result.issues.length) console.log(`Verification notes:\n  ${result.issues.join("\n  ")}`);
+    if (result.contextUsed.length) console.log(`Relies on: ${result.contextUsed.map((c) => c.texRef ?? c.axiom).join("; ")}`);
+    if (result.unusedHypotheses.length) console.log(`Redundant hypotheses (verified): ${result.unusedHypotheses.join(", ")}`);
+    for (const s of result.strengthenings) console.log(`Strengthening [${s.verified ? "verified" : "untested"}]: ${s.description}`);
+    console.log(`\nLean statement:\n${result.leanStatement}\nReads: ${result.backTranslation}`);
+    const cost = result.costUsd !== undefined ? `, ${result.costIsEstimate ? "~" : ""}$${result.costUsd.toFixed(2)}` : "";
+    const toks = result.tokens ? `, ${result.tokens.input + (result.tokens.cacheRead ?? 0) + (result.tokens.cacheWrite ?? 0)} in / ${result.tokens.output} out tokens` : "";
+    console.log(`\n[${result.agent ?? describeAgent(cfg)}; ${result.seconds}s${cost}${toks}; job ${result.jobDir}]`);
+    process.exit(result.verdict === "certified" ? 0 : 1);
+  }
+  usage();
+}
+
+main().catch((e) => { console.error(e?.stack ?? e); process.exit(1); });

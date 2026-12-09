@@ -1,0 +1,65 @@
+\documentclass{article}
+\usepackage{amsmath,amsthm}
+\newtheorem{theorem}{Theorem}
+\newtheorem{lemma}[theorem]{Lemma}
+\newtheorem{corollary}[theorem]{Corollary}
+\theoremstyle{definition}
+\newtheorem{definition}[theorem]{Definition}
+\begin{document}
+
+\section{Introduction}
+
+\begin{theorem}[Main Theorem]\label{thm:main}
+Every even perfect number $n$ is of the form $2^{p-1}(2^p-1)$ with $2^p-1$ prime.
+\end{theorem}
+
+\begin{corollary}\label{cor:early}
+Every even perfect number ends in 6 or 8.
+\end{corollary}
+\begin{proof}
+Immediate from Theorem~\ref{thm:main} and a computation mod 10.
+\end{proof}
+
+\section{Preliminaries}
+
+\begin{definition}\label{def:sigma}
+$\sigma(n)$ is the sum of the positive divisors of $n$.
+\end{definition}
+
+\begin{lemma}\label{lem:mult}
+$\sigma$ is multiplicative.
+\end{lemma}
+\begin{proof}
+Standard, using Definition~\ref{def:sigma}.
+\end{proof}
+
+\begin{lemma}\label{lem:quoted}
+If $2^p - 1$ is prime then $p$ is prime.
+\end{lemma}
+
+\begin{lemma}
+$\sigma(2^k) = 2^{k+1} - 1$.
+\end{lemma}
+\begin{proof}
+Geometric series.
+\end{proof}
+
+\section{Proof of the main theorem}
+
+\begin{proof}[Proof of Theorem~\ref{thm:main}]
+Write $n = 2^k m$ with $m$ odd. By Lemma~\ref{lem:mult},
+$\sigma(n) = (2^{k+1}-1)\sigma(m)$, and the rest is Euclid--Euler.
+\end{proof}
+
+\begin{corollary}\label{cor:late}
+There is an even perfect number below 30.
+\end{corollary}
+\begin{proof}
+$28 = 2^2(2^3-1)$; apply \cref{thm:main, lem:quoted}.
+\end{proof}
+
+\begin{proof}
+A stray proof with no result before it that lacks one.
+\end{proof}
+
+\end{document}

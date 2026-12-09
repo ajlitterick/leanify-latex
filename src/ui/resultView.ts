@@ -1,0 +1,107 @@
+import * as vscode from "vscode";
+import { LeanifyResult } from "../agent/types";
+import { verdictLabel } from "../pipeline";
+
+const esc = (s: string | undefined) =>
+  (s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+const COLORS: Record<string, string> = {
+  certified: "#2e7d32", refuted: "#c62828", step_failed: "#ef6c00", statement_only: "#f9a825",
+  unformalisable: "#757575", rejected: "#c62828",
+};
+
+let panel: vscode.WebviewPanel | undefined;
+let current: LeanifyResult | undefined;
+
+export function showResult(r: LeanifyResult, texStatement: string) {
+  current = r;
+  if (!panel) {
+    panel = vscode.window.createWebviewPanel("leanifyResult", "Leanify result", { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true },
+      { enableScripts: true, retainContextWhenHidden: true });
+    panel.onDidDispose(() => (panel = undefined));
+    panel.webview.onDidReceiveMessage(async (m) => {
+      if (!current) return;
+      const code = m.which === "explore" ? current.exploreCode ?? "" : current.leanCode;
+      if (m.cmd === "open") {
+        const doc = await vscode.workspace.openTextDocument({ language: "lean4", content: code });
+        await vscode.window.showTextDocument(doc, vscode.ViewColumn.Beside);
+      } else if (m.cmd === "copy") {
+        await vscode.env.clipboard.writeText(code);
+        vscode.window.setStatusBarMessage("Leanify: Lean code copied", 3000);
+      } else if (m.cmd === "jobdir") {
+        await vscode.commands.executeCommand("revealFileInOS", vscode.Uri.file(current.jobDir));
+      } else if (m.cmd === "goto" && typeof m.line === "number") {
+        const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(current.texFile));
+        const ed = await vscode.window.showTextDocument(doc, vscode.ViewColumn.One);
+        const pos = new vscode.Position(Math.max(0, m.line - 1), 0);
+        ed.selection = new vscode.Selection(pos, pos);
+        ed.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.InCenter);
+      }
+    });
+  }
+  panel.title = `Leanify: ${r.env.displayName}`;
+  panel.webview.html = render(r, texStatement);
+  panel.reveal(undefined, true);
+}
+
+function render(r: LeanifyResult, texStatement: string): string {
+  const color = COLORS[r.verdict] ?? "#555";
+  const goto = (line: number) => `<a href="#" onclick="post({cmd:'goto',line:${line}})">line ${line}</a>`;
+  const sec = (title: string, body: string) => (body.trim() ? `<h3>${title}</h3>${body}` : "");
+  const list = (items: string[]) => (items.length ? `<ul>${items.map((i) => `<li>${i}</li>`).join("")}</ul>` : "");
+
+  const problem = r.firstProblem
+    ? `<div class="problem"><b>${esc(r.firstProblem.kind.replace(/_/g, " "))}</b> at ${goto(r.firstProblem.tex_line)}: ${esc(r.firstProblem.explanation)}</div>` : "";
+  const ctx = list(r.contextUsed.map((c) => `<b>${esc(c.texRef ?? c.axiom)}</b> as <code>${esc(c.axiom)}</code>` +
+    (c.leanStatement ? `<pre>${esc(c.leanStatement)}</pre>` : "")));
+  const hyps = list(r.hypotheses.map((h) => {
+    const red = r.unusedHypotheses.includes(h.lean_name);
+    const sus = !red && r.suspectedUnused.includes(h.lean_name);
+    return `<code>${esc(h.lean_name)}</code>: ${esc(h.tex)}${h.tex_line ? ` (${goto(h.tex_line)})` : ""}` +
+      (red ? ` <span class="tag warn">redundant: verified in Lean</span>` : sus ? ` <span class="tag">possibly unused (unconfirmed)</span>` : "");
+  }));
+  const extraUnused = r.unusedHypotheses.filter((u) => !r.hypotheses.some((h) => h.lean_name === u));
+  const strong = list(r.strengthenings.map((s) =>
+    `<span class="tag ${s.verified ? "ok" : ""}">${s.verified ? "verified" : "untested"}</span> ${esc(s.description)}` +
+    (s.lean_name ? ` <code>${esc(s.lean_name)}</code>` : "")));
+
+  return `<!DOCTYPE html><html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline';">
+<style>
+body { font-family: var(--vscode-font-family); color: var(--vscode-foreground); padding: 0 1em 2em; line-height: 1.45; }
+.verdict { font-size: 1.3em; font-weight: 600; color: white; background: ${color}; padding: .5em .8em; border-radius: 6px; margin-top: 1em; }
+.cached { font-size: .7em; opacity: .85; font-weight: normal; }
+pre { background: var(--vscode-textCodeBlock-background); padding: .6em; overflow-x: auto; white-space: pre-wrap; border-radius: 4px; }
+.side { display: grid; grid-template-columns: 1fr 1fr; gap: 1em; }
+.side > div > h4 { margin: .2em 0; }
+.problem { border-left: 4px solid ${color}; padding: .4em .8em; background: var(--vscode-inputValidation-warningBackground); }
+.tag { font-size: .8em; padding: 1px 6px; border-radius: 8px; background: var(--vscode-badge-background); color: var(--vscode-badge-foreground); }
+.tag.ok { background: #2e7d32; color: white; } .tag.warn { background: #ef6c00; color: white; }
+button { margin-right: .5em; } .meta { opacity: .7; font-size: .85em; }
+</style></head><body>
+<div class="verdict">${esc(r.env.displayName)}: ${esc(verdictLabel(r))}${r.fromCache ? ' <span class="cached">(cached)</span>' : ""}</div>
+<p>${esc(r.summary)}</p>
+${problem}
+${r.issues.length ? `<details ${r.verdict === "rejected" ? "open" : ""}><summary>Independent verification notes (${r.issues.length})</summary>${list(r.issues.map(esc))}</details>` : ""}
+<h3>Is the formal statement faithful?</h3>
+<div class="side">
+  <div><h4>Your statement</h4><pre>${esc(texStatement)}</pre></div>
+  <div><h4>Lean statement, read back</h4><pre>${esc(r.backTranslation)}</pre></div>
+</div>
+<pre>${esc(r.leanStatement)}</pre>
+${r.leanDefinitions ? `<details open><summary>Definitions used by the Lean statement (part of its meaning)</summary><pre>${esc(r.leanDefinitions)}</pre></details>` : ""}
+${r.formalisationNotes ? `<p><b>Formalisation choices:</b> ${esc(r.formalisationNotes)}</p>` : ""}
+${sec("Relies on earlier results (stated as axioms: check that these statements are faithful too)", ctx)}
+${sec("Hypotheses", hyps)}
+${extraUnused.length ? `<p>Also redundant: ${extraUnused.map((u) => `<code>${esc(u)}</code>`).join(", ")}</p>` : ""}
+${sec("Stronger versions", strong)}
+<h3>Lean file</h3>
+<button onclick="post({cmd:'open'})">Open in editor</button><button onclick="post({cmd:'copy'})">Copy</button>
+${r.exploreCode ? `<button onclick="post({cmd:'open',which:'explore'})">Open strengthenings file</button>` : ""}
+<button onclick="post({cmd:'jobdir'})">Show job folder</button>
+<pre>${esc(r.leanCode)}</pre>
+<p class="meta">${esc(r.leanVersion.replace(/\n/g, " | "))}<br>${esc(r.agent ?? "")} · ${esc(r.runner)} · ${r.seconds}s${r.costUsd !== undefined ? ` · ${r.costIsEstimate ? "~" : ""}$${r.costUsd.toFixed(2)}` : ""}${r.tokens ? ` · ${r.tokens.input + (r.tokens.cacheRead ?? 0) + (r.tokens.cacheWrite ?? 0)} in / ${r.tokens.output} out tokens` : ""} · ${esc(r.timestamp)}<br>
+Axioms of leanify_main: ${esc(r.axioms.join(", ") || "none")}</p>
+<script>const vscode = acquireVsCodeApi(); function post(m) { vscode.postMessage(m); return false; }</script>
+</body></html>`;
+}

@@ -1,0 +1,85 @@
+// Result cache. A result is reused when nothing it actually depends on has changed:
+//   - the key covers the result's own statement and proof text, the preamble macros and the
+//     definitions available to it. Line numbers, the model and the prompts are NOT part of it:
+//     inserting lines elsewhere must not invalidate anything, and a Lean certificate stays a
+//     certificate whichever model found it;
+//   - the earlier results the Lean proof actually relied on (recorded in `deps`) are checked
+//     separately: if one of their statements changed, the cached result is reported as stale.
+
+import * as crypto from "crypto";
+import * as fs from "fs";
+import * as path from "path";
+import { TexDocument, TexEnv, shortHash } from "./tex/parse";
+import { contextAxioms, contextDefinitions } from "./agent/prompt";
+import { LeanifyResult } from "./agent/types";
+
+const norm = (s: string) => s.replace(/\s+/g, " ").trim();
+
+export function cacheKey(doc: TexDocument, target: TexEnv): string {
+  const payload = {
+    v: 2,
+    macros: doc.macros.map(norm),
+    target: { kind: target.kind, title: target.title ?? "", body: norm(target.body), proof: target.proof ? { title: target.proof.title ?? "", body: norm(target.proof.body) } : null },
+    defs: contextDefinitions(doc, target).map((d) => norm(d.body)).sort(),
+  };
+  return crypto.createHash("sha256").update(JSON.stringify(payload)).digest("hex").slice(0, 24);
+}
+
+export const statementHash = (e: TexEnv) => shortHash(e.body);
+
+/** Which results were offered to the proof as citable context (ids and statements). */
+export function contextHash(doc: TexDocument, target: TexEnv): string {
+  return shortHash(contextAxioms(doc, target).map((a) => `${a.env.id}=${statementHash(a.env)}`).sort().join(";"));
+}
+
+/** Certificates and counterexamples are facts checked by Lean; other verdicts depend on the model and its context. */
+export const leanVerified = (r: LeanifyResult) => r.verdict === "certified" || r.verdict === "refuted";
+
+export type CacheLookup =
+  | { kind: "hit"; result: LeanifyResult }
+  | { kind: "stale"; result: LeanifyResult; reasons: string[] }
+  | { kind: "miss" };
+
+export function cacheDirFor(workDir: string) { return path.join(workDir, ".leanify", "cache"); }
+
+export function lookup(cacheDir: string, doc: TexDocument, target: TexEnv, opts: { leanVersion?: string } = {}): CacheLookup {
+  const file = path.join(cacheDir, cacheKey(doc, target) + ".json");
+  let r: LeanifyResult;
+  try { r = JSON.parse(fs.readFileSync(file, "utf8")); } catch { return { kind: "miss" }; }
+  if (r.version !== 2) return { kind: "miss" };
+  const reasons: string[] = [];
+  for (const d of r.deps ?? []) {
+    const e = doc.envs.find((x) => x.id === d.id);
+    if (!e) reasons.push(`${d.texRef ?? d.id} is no longer in the file (or its statement changed)`);
+    else if (statementHash(e) !== d.statementHash) reasons.push(`the statement of ${d.texRef ?? d.id} changed`);
+  }
+  if (!leanVerified(r) && r.contextHash !== undefined && r.contextHash !== contextHash(doc, target))
+    reasons.push("the earlier results available to the proof changed");
+  if (opts.leanVersion && r.leanVersion !== opts.leanVersion) reasons.push("the Lean/Mathlib version changed");
+  const result = remap(r, target);
+  return reasons.length ? { kind: "stale", result, reasons } : { kind: "hit", result };
+}
+
+export function store(cacheDir: string, doc: TexDocument, target: TexEnv, r: LeanifyResult) {
+  fs.mkdirSync(cacheDir, { recursive: true });
+  fs.writeFileSync(path.join(cacheDir, cacheKey(doc, target) + ".json"), JSON.stringify(r, null, 2), "utf8");
+}
+
+/** Move line numbers stored in a cached result to where the statement and proof are now. */
+export function remap(r: LeanifyResult, target: TexEnv): LeanifyResult {
+  const old = r.env;
+  const ds = target.beginLine - old.beginLine;
+  const dp = target.proof && old.proofBeginLine !== undefined ? target.proof.beginLine - old.proofBeginLine : ds;
+  const map = (l: number | undefined) => {
+    if (l === undefined) return l;
+    if (l >= old.beginLine && l <= old.endLine) return l + ds;
+    if (old.proofBeginLine !== undefined && old.proofEndLine !== undefined && l >= old.proofBeginLine && l <= old.proofEndLine) return l + dp;
+    return l;
+  };
+  return {
+    ...r,
+    env: { ...old, beginLine: target.beginLine, endLine: target.endLine, proofBeginLine: target.proof?.beginLine, proofEndLine: target.proof?.endLine },
+    firstProblem: r.firstProblem ? { ...r.firstProblem, tex_line: map(r.firstProblem.tex_line)! } : undefined,
+    hypotheses: r.hypotheses.map((h) => ({ ...h, tex_line: map(h.tex_line) })),
+  };
+}

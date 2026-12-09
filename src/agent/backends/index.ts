@@ -1,0 +1,55 @@
+// Pick the model backend. Whatever the provider, the model only ever gets lean_check and submit,
+// and every submission is verified by the same ToolHost.
+
+import * as fs from "fs";
+import * as path from "path";
+import { LeanifyConfig, Secrets } from "../../config";
+import { LeanRunner } from "../../lean/runner";
+import { JobFile } from "../types";
+import { ToolHost } from "../toolHost";
+import { AgentRun } from "./common";
+import { runClaudeCode } from "./claudeCode";
+import { runAnthropic } from "./anthropic";
+import { runOpenAI } from "./openai";
+
+export type { AgentRun } from "./common";
+
+export interface BackendOptions {
+  config: LeanifyConfig;
+  secrets: Secrets;
+  job: JobFile;
+  jobDir: string;
+  runner: LeanRunner;
+  systemPrompt: string;
+  task: string;
+  mcpServerScript: string;     // Claude Code CLI only
+  nodeExecutable: string;      // Claude Code CLI only
+  log: (s: string) => void;
+  signal?: AbortSignal;
+}
+
+export async function runBackend(o: BackendOptions): Promise<AgentRun> {
+  fs.writeFileSync(path.join(o.jobDir, "task.md"), o.task, "utf8");
+  fs.writeFileSync(path.join(o.jobDir, "system.md"), o.systemPrompt, "utf8");
+  const { agent } = o.config;
+
+  if (agent.provider === "claude-code") {
+    return runClaudeCode({
+      cfg: o.config.claudeCode, timeoutMinutes: agent.timeoutMinutes, jobDir: o.jobDir,
+      systemPrompt: o.systemPrompt, task: o.task, mcpServerScript: o.mcpServerScript,
+      nodeExecutable: o.nodeExecutable, toolTimeoutMs: (o.config.runner.timeoutSeconds + 180) * 1000,
+      log: o.log, signal: o.signal,
+    });
+  }
+
+  // In-process backends: the tools run right here, with a log file like the MCP server's.
+  const logFile = path.join(o.jobDir, "tools.log");
+  const toolLog = (s: string) => fs.appendFileSync(logFile, `[${new Date().toISOString()}] ${s}\n`);
+  const host = new ToolHost(o.jobDir, o.job, o.runner, toolLog, o.signal);
+  const loop = { systemPrompt: o.systemPrompt, task: o.task, host, log: o.log, signal: o.signal, maxTurns: agent.maxTurns, timeoutMinutes: agent.timeoutMinutes };
+  const run = agent.provider === "anthropic"
+    ? await runAnthropic(o.config.anthropic, o.secrets.anthropicApiKey, loop)
+    : await runOpenAI(o.config.openai, o.secrets.openaiApiKey, loop);
+  fs.writeFileSync(path.join(o.jobDir, "agent-run.json"), JSON.stringify(run, null, 2), "utf8");
+  return run;
+}

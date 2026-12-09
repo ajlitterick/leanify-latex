@@ -1,0 +1,406 @@
+{
+  "name": "leanify",
+  "displayName": "Leanify",
+  "description": "Check the theorem under your cursor in a LaTeX file with Lean 4 + Mathlib: get a machine-checked certificate, or the first line where the argument breaks. Works with Claude, OpenAI, Gemini, OpenRouter, DeepSeek, Mistral or local models; Lean can run locally or on a remote machine.",
+  "version": "0.3.0",
+  "publisher": "local",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Linters",
+    "Machine Learning",
+    "Other"
+  ],
+  "activationEvents": [
+    "onLanguage:latex",
+    "onLanguage:tex",
+    "onLanguage:doctex"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "leanify.checkAtCursor",
+        "title": "Check in Lean",
+        "category": "Leanify",
+        "icon": "$(verified)"
+      },
+      {
+        "command": "leanify.chooseProvider",
+        "title": "Choose model provider",
+        "category": "Leanify"
+      },
+      {
+        "command": "leanify.configureLean",
+        "title": "Configure Lean (local or SSH)",
+        "category": "Leanify"
+      },
+      {
+        "command": "leanify.testConnection",
+        "title": "Test Lean connection",
+        "category": "Leanify"
+      },
+      {
+        "command": "leanify.cancel",
+        "title": "Cancel running checks",
+        "category": "Leanify"
+      },
+      {
+        "command": "leanify.showResult",
+        "title": "Show last result",
+        "category": "Leanify"
+      },
+      {
+        "command": "leanify.clearCache",
+        "title": "Clear result cache",
+        "category": "Leanify"
+      },
+      {
+        "command": "leanify.clearKeys",
+        "title": "Clear stored API keys",
+        "category": "Leanify"
+      },
+      {
+        "command": "leanify.recheck",
+        "title": "Re-check in Lean (ignore the cache)",
+        "category": "Leanify"
+      },
+      {
+        "command": "leanify.showBlueprint",
+        "title": "Show blueprint (dependency graph)",
+        "category": "Leanify",
+        "icon": "$(type-hierarchy)"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "leanify.checkAtCursor",
+          "when": "resourceExtname == .tex",
+          "group": "navigation"
+        },
+        {
+          "command": "leanify.showBlueprint",
+          "when": "resourceExtname == .tex",
+          "group": "navigation"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "leanify.checkAtCursor",
+          "when": "resourceExtname == .tex",
+          "group": "navigation"
+        },
+        {
+          "command": "leanify.showBlueprint",
+          "when": "resourceExtname == .tex",
+          "group": "navigation"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "leanify.checkAtCursor",
+        "key": "ctrl+alt+l",
+        "mac": "cmd+alt+l",
+        "when": "editorTextFocus && resourceExtname == .tex"
+      }
+    ],
+    "configuration": {
+      "title": "Leanify",
+      "properties": {
+        "leanify.provider": {
+          "type": "string",
+          "enum": [
+            "claude-code",
+            "anthropic",
+            "openai"
+          ],
+          "default": "claude-code",
+          "order": 0,
+          "enumDescriptions": [
+            "Claude Code CLI (`claude`), using your Claude subscription or its own login",
+            "Anthropic Messages API (API key, ANTHROPIC_API_KEY, or `ant auth login`)",
+            "Any OpenAI-compatible Chat Completions API: OpenAI, OpenRouter, Gemini, DeepSeek, Mistral, Ollama, vLLM, ..."
+          ],
+          "markdownDescription": "Which model backend formalises your mathematics. Run **Leanify: Choose model provider** to set this up, including API keys (stored in your OS keychain, never in settings)."
+        },
+        "leanify.agent.timeoutMinutes": {
+          "type": "number",
+          "default": 30,
+          "order": 1,
+          "description": "Wall-clock limit for one check."
+        },
+        "leanify.agent.maxTurns": {
+          "type": "number",
+          "default": 60,
+          "order": 2,
+          "description": "Maximum model round-trips per check (API providers)."
+        },
+        "leanify.anthropic.model": {
+          "type": "string",
+          "default": "claude-opus-5-5",
+          "order": 10,
+          "markdownDescription": "Claude model ID for the Anthropic API provider, e.g. `claude-opus-5-5` or `claude-sonnet-5-5`."
+        },
+        "leanify.anthropic.effort": {
+          "type": "string",
+          "enum": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "default": "high",
+          "order": 11,
+          "description": "Reasoning effort. Higher is slower and costs more but proves harder results."
+        },
+        "leanify.anthropic.baseUrl": {
+          "type": "string",
+          "default": "",
+          "order": 12,
+          "description": "Custom endpoint (gateway/proxy). Empty = the official API."
+        },
+        "leanify.anthropic.refusalFallback": {
+          "type": "boolean",
+          "default": true,
+          "order": 13,
+          "description": "If the model declines a request for safety reasons, let the API retry it on a fallback model (official API only)."
+        },
+        "leanify.openai.preset": {
+          "type": "string",
+          "enum": [
+            "openai",
+            "openrouter",
+            "gemini",
+            "deepseek",
+            "mistral",
+            "ollama",
+            "custom"
+          ],
+          "default": "openai",
+          "order": 20,
+          "description": "OpenAI-compatible provider (sets the endpoint and which API key is used)."
+        },
+        "leanify.openai.model": {
+          "type": "string",
+          "default": "",
+          "order": 21,
+          "description": "Model name as the provider expects it. It must support tool/function calling."
+        },
+        "leanify.openai.baseUrl": {
+          "type": "string",
+          "default": "",
+          "order": 22,
+          "description": "Override the endpoint (required for the 'custom' preset), e.g. http://localhost:8000/v1."
+        },
+        "leanify.openai.reasoningEffort": {
+          "type": "string",
+          "default": "",
+          "order": 23,
+          "description": "Optional `reasoning_effort` (e.g. low/medium/high) for reasoning models; empty = not sent."
+        },
+        "leanify.openai.maxTokens": {
+          "type": "number",
+          "default": 0,
+          "order": 24,
+          "description": "Optional output-token limit per reply; 0 = provider default."
+        },
+        "leanify.claudeCode.executable": {
+          "type": "string",
+          "default": "claude",
+          "order": 30,
+          "description": "Path to the Claude Code CLI."
+        },
+        "leanify.claudeCode.model": {
+          "type": "string",
+          "default": "",
+          "order": 31,
+          "description": "Model passed to `claude --model` (empty = CLI default)."
+        },
+        "leanify.claudeCode.maxBudgetUsd": {
+          "type": "number",
+          "default": 0,
+          "order": 32,
+          "description": "If > 0, passed as --max-budget-usd (API-key billing only)."
+        },
+        "leanify.explore": {
+          "type": "boolean",
+          "default": false,
+          "order": 40,
+          "description": "After a certified proof, also look for stronger versions (weaker hypotheses / stronger conclusion), each verified in Lean. Costs extra time."
+        },
+        "leanify.probeUnusedHypotheses": {
+          "type": "boolean",
+          "default": true,
+          "order": 41,
+          "description": "After a certified proof, recompile with each hypothesis removed to confirm which are unused."
+        },
+        "leanify.runner.mode": {
+          "type": "string",
+          "enum": [
+            "ssh",
+            "local"
+          ],
+          "default": "local",
+          "description": "Run Lean locally or on a remote machine over SSH.",
+          "order": 50
+        },
+        "leanify.runner.projectPath": {
+          "type": "string",
+          "default": "",
+          "description": "Lean project (with Mathlib) to compile in. For ssh mode this is a path on the remote machine (~ allowed).",
+          "order": 51
+        },
+        "leanify.runner.subdir": {
+          "type": "string",
+          "default": "Leanify",
+          "description": "Subfolder of the project where Leanify writes its files.",
+          "order": 52
+        },
+        "leanify.runner.preamble": {
+          "type": "string",
+          "default": "",
+          "description": "Shell commands run before Lean (ssh mode), e.g. `. bin/env.sh` to put elan on PATH. Runs inside projectPath.",
+          "order": 53
+        },
+        "leanify.runner.warmCommand": {
+          "type": "string",
+          "default": "",
+          "description": "Optional command run (in projectPath, after the preamble) before each compile, e.g. to keep Mathlib in RAM.",
+          "order": 54
+        },
+        "leanify.runner.sshExecutable": {
+          "type": "string",
+          "default": "ssh",
+          "description": "ssh binary. On Windows use C:\\Windows\\System32\\OpenSSH\\ssh.exe so the Windows ssh-agent is used.",
+          "order": 55
+        },
+        "leanify.runner.host": {
+          "type": "string",
+          "default": "",
+          "description": "ssh host (an alias from ~/.ssh/config is fine).",
+          "order": 56
+        },
+        "leanify.runner.sshOptions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ConnectTimeout=30",
+            "-o",
+            "ServerAliveInterval=30"
+          ],
+          "description": "Extra ssh arguments.",
+          "order": 57
+        },
+        "leanify.runner.lakeExecutable": {
+          "type": "string",
+          "default": "lake",
+          "description": "lake binary (local mode; in ssh mode it is looked up on the remote PATH after the preamble).",
+          "order": 58
+        },
+        "leanify.runner.timeoutSeconds": {
+          "type": "number",
+          "default": 600,
+          "description": "Limit for one Lean compile.",
+          "order": 59
+        },
+        "leanify.runner.keepFiles": {
+          "type": "boolean",
+          "default": false,
+          "description": "Keep the generated .lean files in the project after checking.",
+          "order": 60
+        }
+      }
+    },
+    "walkthroughs": [
+      {
+        "id": "leanify.start",
+        "title": "Get started with Leanify",
+        "description": "Check the mathematics in your LaTeX with Lean 4 and Mathlib.",
+        "steps": [
+          {
+            "id": "provider",
+            "title": "Choose a model",
+            "description": "Leanify uses a language model to translate your statement and proof into Lean. Pick Claude (CLI or API), an OpenAI-compatible provider, or a local model.\n[Choose model provider](command:leanify.chooseProvider)",
+            "media": {
+              "markdown": "media/walkthrough/provider.md"
+            },
+            "completionEvents": [
+              "onCommand:leanify.chooseProvider"
+            ]
+          },
+          {
+            "id": "lean",
+            "title": "Tell Leanify where Lean runs",
+            "description": "A Lean 4 project that depends on Mathlib, on this computer or on another machine reachable by ssh.\n[Configure Lean](command:leanify.configureLean)",
+            "media": {
+              "markdown": "media/walkthrough/lean.md"
+            },
+            "completionEvents": [
+              "onCommand:leanify.configureLean"
+            ]
+          },
+          {
+            "id": "test",
+            "title": "Test the Lean connection",
+            "description": "Compiles a tiny file that imports Mathlib.\n[Test Lean connection](command:leanify.testConnection)",
+            "media": {
+              "markdown": "media/walkthrough/lean.md"
+            },
+            "completionEvents": [
+              "onCommand:leanify.testConnection"
+            ]
+          },
+          {
+            "id": "check",
+            "title": "Check a theorem",
+            "description": "Open a .tex file and click **Check in Lean** above any theorem, lemma or proposition (or press Ctrl+Alt+L inside it).",
+            "media": {
+              "markdown": "media/walkthrough/check.md"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "watch": "node esbuild.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "package": "node esbuild.mjs --production && vsce package --no-dependencies --allow-missing-repository"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "@types/vscode": "^1.85.0",
+    "@vscode/vsce": "^3.0.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.5.0",
+    "vitest": "^3.0.0"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.18.0",
+    "openai": "^6.49.0"
+  },
+  "keywords": [
+    "lean",
+    "lean4",
+    "mathlib",
+    "latex",
+    "tex",
+    "proof",
+    "formalization",
+    "theorem prover",
+    "ai"
+  ]
+}

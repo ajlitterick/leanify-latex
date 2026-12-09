@@ -1,0 +1,58 @@
+\documentclass{amsart}
+\usepackage{amsmath,amssymb}
+\newtheorem{theorem}{Theorem}
+\newtheorem{lemma}[theorem]{Lemma}
+\newtheorem{proposition}[theorem]{Proposition}
+\newtheorem{corollary}[theorem]{Corollary}
+\newtheorem{claim}[theorem]{Claim}
+\theoremstyle{definition}
+\newtheorem{definition}[theorem]{Definition}
+\newcommand{\N}{\mathbb{N}}
+\DeclareMathOperator{\sq}{sq}
+
+\begin{document}
+
+\begin{definition}\label{def:odd-sum}
+For $n \in \N$ let $S(n) = \sum_{i=0}^{n-1} (2i+1)$ be the sum of the first $n$ odd numbers.
+\end{definition}
+
+\begin{lemma}\label{lem:odd-sum}
+For every $n \in \N$ we have $S(n) = n^2$.
+\end{lemma}
+\begin{proof}
+We induct on $n$. For $n = 0$ the sum is empty, so $S(0) = 0 = 0^2$.
+Suppose $S(n) = n^2$. Then $S(n+1) = S(n) + (2n+1) = n^2 + 2n + 1 = (n+1)^2$.
+\end{proof}
+
+\begin{lemma}\label{lem:consecutive}
+Let $n \in \N$ with $n \geq 3$, and suppose $n$ is odd. Then $n^2 - n$ is even.
+\end{lemma}
+\begin{proof}
+We have $n^2 - n = n(n-1)$, a product of two consecutive integers.
+One of any two consecutive integers is even, so $n(n-1)$ is even.
+\end{proof}
+
+\begin{proposition}\label{prop:squares-mod-8}
+If $p$ is a prime with $p > 2$, then $p^2 \equiv 1 \pmod 8$.
+\end{proposition}
+\begin{proof}
+Since $p > 2$ is prime, $p$ is odd.
+Hence $p \equiv 1 \pmod 4$.
+Write $p = 4k + 1$. Then $p^2 = 16k^2 + 8k + 1 \equiv 1 \pmod 8$.
+\end{proof}
+
+\begin{claim}\label{claim:euler}
+For every $n \in \N$, the number $n^2 + n + 41$ is prime.
+\end{claim}
+\begin{proof}
+One checks this for small $n$, and the pattern continues.
+\end{proof}
+
+\begin{corollary}\label{cor:sum-square}
+For every $n \in \N$, the sum of the first $n$ odd numbers is a perfect square.
+\end{corollary}
+\begin{proof}
+By Lemma~\ref{lem:odd-sum}, $S(n) = n^2$, which is a perfect square.
+\end{proof}
+
+\end{document}
