@@ -140,7 +140,7 @@ export function configProblem(c: LeanifyConfig, s: Secrets): string | undefined 
     if (!preset) return `Unknown leanify.openai.preset "${c.openai.preset}".`;
     if (!c.openai.model) return "Set `leanify.openai.model` (the model name your provider uses).";
     if (!(c.openai.baseUrl || preset.baseUrl)) return "Set `leanify.openai.baseUrl` for a custom OpenAI-compatible server.";
-    if (preset.needsKey && !s.openaiApiKey) return `No API key for ${preset.label}. Run "Leanify: Set API key" (or set ${preset.keyEnv}).`;
+    if (preset.needsKey && !s.openaiApiKey) return `No API key for ${preset.label}. Run "Leanify: Choose model provider" (or set ${preset.keyEnv}).`;
   }
   return undefined;
 }

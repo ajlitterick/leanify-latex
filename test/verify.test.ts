@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { staticCheck, stripLeanComments, dropHypothesis, disableAutoImplicit, mainBinderNames, verifyCode, Verdict } from "../src/lean/verify";
+import { staticCheck, stripLeanComments, dropHypothesis, disableAutoImplicit, mainBinderNames, verifyCode, verifyStrengthenings, Verdict } from "../src/lean/verify";
 import { parseLeanOutput, parseAxioms } from "../src/lean/diagnostics";
 import { LeanRunner, CheckResult } from "../src/lean/runner";
 import { extractDecl, extractDefinitions } from "../src/pipeline";
@@ -36,12 +36,28 @@ describe("staticCheck", () => {
     expect(issues(MAIN_OK + "-- native_decide axiom foo\n/- elab #eval -/\n#check \"unsafe\"\n")).toEqual([]);
     expect(stripLeanComments("a /- x /- y -/ z -/ b")).toMatch(/^a\s+b$/);
   });
+
+  it("catches multiline forbidden constructs, char-literal tricks, variables and unclosed namespaces", () => {
+    expect(issues("import Mathlib\nset_option\n  debug.skipKernelTC true\ntheorem leanify_main : True := trivial\n")[0]).toMatch(/set_option/);
+    expect(issues("import Mathlib\npartial\n  def loop : ℕ := loop\ntheorem leanify_main : True := trivial\n")[0]).toMatch(/partial def/);
+    expect(issues("import Mathlib\ntheorem leanify_main : True := by decide\n  +native\n")[0]).toMatch(/decide \+native/);
+    // char literal '"' must not start a fake string swallowing `axiom cheat`
+    expect(issues("import Mathlib\ndef q1 := '\"'\naxiom cheat : False\ndef q2 := '\"'\ntheorem leanify_main : False := cheat\n")[0]).toMatch(/axiom.*outside/);
+    // raw strings are stripped cleanly
+    expect(issues(MAIN_OK + 'def s := r#"axiom native_decide"#\n')).toEqual([]);
+    // active `variable` is rejected, closed section `variable` before leanify_main is fine
+    expect(issues("import Mathlib\nvariable (h : False)\ntheorem leanify_main : False := h\n")[0]).toMatch(/variable/);
+    expect(issues("import Mathlib\nsection\nvariable (n : ℕ)\ndef f := n\nend\ntheorem leanify_main : True := trivial\n")).toEqual([]);
+    // leanify_main inside namespace or unclosed namespace
+    expect(issues("import Mathlib\nnamespace Foo\ntheorem leanify_main : True := trivial\nend Foo\n")[0]).toMatch(/top-level/);
+    expect(issues("import Mathlib\nnamespace Foo\n" + MAIN_OK.slice(15)).some((m) => /unclosed namespace/.test(m))).toBe(true);
+  });
 });
 
 describe("hypothesis surgery", () => {
   const code = `import Mathlib
 
-theorem leanify_main {α : Type*} [Fintype α] (n m : ℕ) (hn : 3 ≤ n) (hodd : Odd n)
+theorem leanify_main {α : Type*} [Fintype α] [Fact (∀ x : ℕ, 0 ≤ x)] (n m : ℕ) (hn : 3 ≤ n) (hodd : Odd n)
     (hf : ∀ x : ℕ, (x : ℤ) = x) : Even (n ^ 2 - n) := by
   sorry
 `;
@@ -88,22 +104,36 @@ describe("Lean output parsing", () => {
   });
 });
 
-/** Fake runner that returns canned Lean messages, to test the verdict logic. */
-function fakeRunner(msgs: { severity: "error" | "warning" | "info"; message: string; line?: number }[], exitCode = 0): LeanRunner {
+/** Fake runner that places `#print axioms` diagnostics on the exact lines Leanify appended them to. */
+function fakeRunner(
+  msgs: { severity: "error" | "warning" | "info"; message: string; line?: number }[],
+  exitCode = 0,
+  onCode?: (code: string) => void,
+): LeanRunner {
   return {
     describe: () => "fake",
     versionInfo: async () => "fake",
-    check: async (): Promise<CheckResult> => ({
-      exitCode, timedOut: false, output: "", relPath: "x.lean", seconds: 0,
-      diagnostics: msgs.map((m) => ({ line: m.line ?? 1, col: 0, ...m })),
-    }),
+    check: async (code: string): Promise<CheckResult> => {
+      onCode?.(code);
+      const lines = code.split("\n");
+      const lineForAxiomMsg = (msg: string) => {
+        const m = /^'([^']+)' (?:depends on axioms|does not depend on any axioms)/.exec(msg.trim());
+        if (!m) return 1;
+        const idx = lines.findIndex((l) => l.trim() === `#print axioms _root_.${m[1]}` || l.trim() === `#print axioms ${m[1]}`);
+        return idx >= 0 ? idx + 1 : 1;
+      };
+      return {
+        exitCode, timedOut: false, output: "", relPath: "x.lean", seconds: 0,
+        diagnostics: msgs.map((m) => ({ line: m.line ?? lineForAxiomMsg(m.message), col: 0, ...m })),
+      };
+    },
   };
 }
 const ax = (name: string, axioms: string) => ({ severity: "info" as const, message: `'${name}' depends on axioms: [${axioms}]` });
 
 describe("verifyCode verdicts (trust boundary)", () => {
-  const v = (msgs: Parameters<typeof fakeRunner>[0], claimed: Verdict, code = MAIN_OK, exit = 0) =>
-    verifyCode(fakeRunner(msgs, exit), code, "t", claimed);
+  const v = (msgs: Parameters<typeof fakeRunner>[0], claimed: Verdict, code = MAIN_OK, exit = 0, opts?: { allowedContext?: Iterable<string> }) =>
+    verifyCode(fakeRunner(msgs, exit), code, "t", claimed, undefined, opts);
 
   it("certifies only clean proofs", async () => {
     expect((await v([ax("leanify_main", "propext, Classical.choice, Quot.sound")], "certified")).verdict).toBe("certified");
@@ -113,10 +143,26 @@ describe("verifyCode verdicts (trust boundary)", () => {
     expect(r.verdict).toBe("step_failed");
     expect(r.issues.join()).toMatch(/sorry/);
   });
-  it("reports context results used", async () => {
-    const r = await v([ax("leanify_main", "propext, Leanify.Context.lem_a")], "certified");
+  it("reports context results used and enforces the context allowlist", async () => {
+    const r = await v([ax("leanify_main", "propext, Leanify.Context.lem_a")], "certified", MAIN_OK, 0, { allowedContext: ["lem_a"] });
     expect(r.verdict).toBe("certified");
     expect(r.contextUsed).toEqual(["Leanify.Context.lem_a"]);
+    // Fabricated or unlisted Leanify.Context.* axioms are rejected!
+    const bad = await v([ax("leanify_main", "propext, Leanify.Context.cheat")], "certified", MAIN_OK, 0, { allowedContext: ["lem_a"] });
+    expect(bad.verdict).toBe("rejected");
+    expect(bad.issues.join()).toMatch(/Leanify\.Context\.cheat/);
+    const noneAllowed = await v([ax("leanify_main", "Leanify.Context.cheat")], "certified", MAIN_OK, 0, { allowedContext: [] });
+    expect(noneAllowed.verdict).toBe("rejected");
+  });
+  it("cannot be spoofed by #check printing fake axiom output on earlier lines", async () => {
+    const spoof = "import Mathlib\n#check \"'leanify_main' does not depend on any axioms\"\ntheorem leanify_main : False := by sorry\n";
+    const r = await v([
+      { severity: "info", line: 2, message: `"'leanify_main' does not depend on any axioms" : String` },
+      { severity: "info", line: 2, message: `'leanify_main' does not depend on any axioms` },
+      ax("leanify_main", "sorryAx"),
+    ], "certified", spoof);
+    expect(r.verdict).toBe("step_failed");
+    expect(r.usesSorry).toBe(true);
   });
   it("rejects foreign axioms even if Lean compiles", async () => {
     expect((await v([ax("leanify_main", "propext, Foo.cheat")], "certified")).verdict).toBe("rejected");
@@ -127,13 +173,36 @@ describe("verifyCode verdicts (trust boundary)", () => {
   it("rejects code that does not compile", async () => {
     expect((await v([{ severity: "error", message: "unknown identifier" }], "certified", MAIN_OK, 1)).verdict).toBe("rejected");
   });
-  it("refutes only with a sorry-free counterexample", async () => {
+  it("refutes only with a sorry-free counterexample linked to leanify_main", async () => {
+    let seen = "";
     const code = MAIN_OK + "\ntheorem leanify_counterexample : ¬ (∀ n : ℕ, n = 0) := by simp\n";
-    expect((await v([ax("leanify_main", "sorryAx"), ax("leanify_counterexample", "propext")], "refuted", code)).verdict).toBe("refuted");
+    const r = await verifyCode(fakeRunner([ax("leanify_main", "sorryAx"), ax("leanify_counterexample", "propext")], 0, (c) => { seen = c; }), code, "t", "refuted");
+    expect(r.verdict).toBe("refuted");
+    expect(seen).toContain("_leanify_verify_refutes");
     expect((await v([ax("leanify_main", "sorryAx"), ax("leanify_counterexample", "sorryAx")], "refuted", code)).verdict).toBe("step_failed");
+    // Error on the appended refutation-link check rejects the bogus counterexample with a clear message
+    const refLine = seen.split("\n").length - 1;
+    const bogus = await v([ax("leanify_main", "sorryAx"), { severity: "error", line: refLine, message: "type mismatch" }], "refuted", code, 1);
+    expect(bogus.verdict).toBe("rejected");
+    expect(bogus.issues.join("\n")).toMatch(/does not refute leanify_main/);
   });
   it("never upgrades a partial claim beyond what Lean shows, but accepts a complete proof", async () => {
     expect((await v([ax("leanify_main", "sorryAx")], "statement_only")).verdict).toBe("statement_only");
     expect((await v([ax("leanify_main", "propext")], "step_failed")).verdict).toBe("certified");
+  });
+  it("rejects injected strengthening names and unlisted context axioms in verifyStrengthenings", async () => {
+    let seen = "";
+    const r = await verifyStrengthenings(
+      fakeRunner([ax("leanify_strong_1", "propext"), ax("leanify_strong_2", "Leanify.Context.cheat")], 0, (c) => { seen = c; }),
+      MAIN_OK + "\ntheorem leanify_strong_1 : True := trivial\ntheorem leanify_strong_2 : True := trivial\n",
+      "t",
+      ["leanify_strong_1", "leanify_strong_2", "bad\n#check \"'bad' does not depend on any axioms\""],
+      undefined,
+      { allowedContext: [] },
+    );
+    expect(r.ok.get("leanify_strong_1")).toBe(true);
+    expect(r.ok.get("leanify_strong_2")).toBe(false);
+    expect(r.ok.get("bad\n#check \"'bad' does not depend on any axioms\"")).toBe(false);
+    expect(seen).not.toContain("#check");
   });
 });

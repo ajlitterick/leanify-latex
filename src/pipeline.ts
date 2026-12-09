@@ -202,7 +202,9 @@ export async function runCheck(o: PipelineOptions): Promise<LeanifyResult> {
     if (!names.length) names = [...binders].filter((n) => /^h/.test(n));
     if (names.length) {
       o.log(`Checking which of ${names.length} hypotheses are really needed...`);
-      result.unusedHypotheses = await probeUnused(runner, result.leanCode, `${id}_probe`, names, o.signal, o.log);
+      result.unusedHypotheses = await probeUnused(runner, result.leanCode, `${id}_probe`, names, o.signal, o.log, {
+        allowedContext: axioms.map((a) => a.name),
+      });
       o.log(result.unusedHypotheses.length ? `Redundant: ${result.unusedHypotheses.join(", ")}` : "All hypotheses are needed.");
     }
     result.probed = !o.signal?.aborted;

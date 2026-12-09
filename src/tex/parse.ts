@@ -29,7 +29,7 @@ export interface TexEnv {
 }
 
 /** An author's note to Leanify, written as a LaTeX comment. */
-export interface Note { line: number; text: string }
+export interface Note { line: number; endLine?: number; text: string }
 
 /** A paragraph of ordinary text (outside theorem-like environments and proofs), comments stripped. */
 export interface ProseBlock {
@@ -70,12 +70,40 @@ const BUILTIN_KINDS: Record<string, string> = {
   thm: "Theorem", lem: "Lemma", prop: "Proposition", cor: "Corollary",
 };
 
-/** Remove a LaTeX comment from one line (a % not preceded by a backslash). */
+/** Count consecutive backslashes immediately before index `i`. */
+function precedingBackslashes(s: string, i: number): number {
+  let n = 0;
+  for (let j = i - 1; j >= 0 && s[j] === "\\"; j--) n++;
+  return n;
+}
+
+/** Remove a LaTeX comment from one line (a % preceded by an even number of backslashes). */
 export function stripComment(line: string): string {
   for (let i = 0; i < line.length; i++) {
-    if (line[i] === "%" && (i === 0 || line[i - 1] !== "\\")) return line.slice(0, i);
+    if (line[i] === "%" && precedingBackslashes(line, i) % 2 === 0) return line.slice(0, i);
   }
   return line;
+}
+
+/** Brace balance of `s`, ignoring escaped `\{` and `\}` (preceded by an odd number of backslashes). */
+function braceBalance(s: string): number {
+  let d = 0;
+  for (let i = 0; i < s.length; i++) {
+    if ((s[i] === "{" || s[i] === "}") && precedingBackslashes(s, i) % 2 === 0) d += s[i] === "{" ? 1 : -1;
+  }
+  return d;
+}
+
+/** Find a top-level `\label{...}` in a theorem body, ignoring labels inside nested `\begin{...}...\end{...}` environments. */
+function topLevelLabel(body: string): string | undefined {
+  const re = /\\(begin|end)\s*\{([^}]+)\}|\\label\s*\{([^}]+)\}/g;
+  let depth = 0;
+  for (let m; (m = re.exec(body)); ) {
+    if (m[1] === "begin") depth++;
+    else if (m[1] === "end") depth = Math.max(0, depth - 1);
+    else if (m[3] && depth === 0) return m[3].trim();
+  }
+  return undefined;
 }
 
 /** Labels cited in `text`: \ref, \cref, \Cref, \autoref, \nameref, \vref, \uses (comma lists allowed). */
@@ -107,8 +135,7 @@ export function parseTex(text: string): TexDocument {
     if (!macroStart.test(lines[i])) continue;
     let chunk = lines[i];
     let j = i;
-    const balance = (s: string) => (s.match(/(?<!\\)\{/g)?.length ?? 0) - (s.match(/(?<!\\)\}/g)?.length ?? 0);
-    while (balance(chunk) > 0 && j + 1 < lines.length && j - i < 20) chunk += "\n" + lines[++j];
+    while (braceBalance(chunk) > 0 && j + 1 < lines.length && j - i < 20) chunk += "\n" + lines[++j];
     macros.push(chunk.trim());
     i = j;
   }
@@ -138,12 +165,12 @@ export function parseTex(text: string): TexDocument {
       if ((theoremKinds.has(base) || base === "proof") && tm) { title = tm[1].trim(); body = body.slice(tm[0].length); }
       if (theoremKinds.has(base)) {
         const b = body.trim();
-        const lm = /\\label\s*\{([^}]+)\}/.exec(b);
+        const label = topLevelLabel(b);
         envs.push({
           id: "", kind: base, role: isDefinitionKind(base, theoremKinds.get(base)!) ? "definition" : "result",
-          displayKind: theoremKinds.get(base)!, title, label: lm?.[1]?.trim(),
+          displayKind: theoremKinds.get(base)!, title, label,
           beginLine: open.line + 1, endLine: li + 1, body: b,
-          refs: extractRefs(b).filter((r) => r !== lm?.[1]?.trim()), notes: [],
+          refs: extractRefs(b).filter((r) => r !== label), notes: [],
         });
       } else if (base === "proof") {
         proofs.push({ beginLine: open.line + 1, endLine: li + 1, title, body: body.trim() });
@@ -197,7 +224,8 @@ function attributeNotes(rawLines: string[], envs: TexEnv[], bodyStart: number): 
   const results = envs.filter((e) => e.role === "result");
   const global: Note[] = [];
   for (const n of notes) {
-    const note = { line: n.line, text: n.text.replace(/\n/g, " ").trim() };
+    const endLine = n.line + countLines(n.text) - 1;
+    const note: Note = { line: n.line, ...(endLine > n.line ? { endLine } : {}), text: n.text.replace(/\n/g, " ").trim() };
     const inside = envs.find((e) => n.line >= e.beginLine && n.line <= e.endLine)
       ?? results.find((e) => e.proof && n.line >= e.proof.beginLine && n.line <= e.proof.endLine);
     const target = inside ?? envs.find((e) => e.beginLine > n.line);

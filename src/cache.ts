@@ -94,5 +94,6 @@ export function remap(r: LeanifyResult, target: TexEnv): LeanifyResult {
     env: { ...old, beginLine: target.beginLine, endLine: target.endLine, proofBeginLine: target.proof?.beginLine, proofEndLine: target.proof?.endLine },
     firstProblem: r.firstProblem ? { ...r.firstProblem, tex_line: map(r.firstProblem.tex_line)! } : undefined,
     hypotheses: r.hypotheses.map((h) => ({ ...h, tex_line: map(h.tex_line) })),
+    authorNotes: r.authorNotes?.map((n) => ({ ...n, line: map(n.line) ?? n.line })),
   };
 }

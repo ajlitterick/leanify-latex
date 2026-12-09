@@ -15,14 +15,23 @@ import { defaultConfig } from "../src/config";
 
 const GOOD = "import Mathlib\n\ntheorem leanify_main (n : ℕ) : n + 0 = n := by simp\n";
 
-/** Fake Lean: everything compiles; `sorry` in the code shows up as sorryAx. */
+/** Fake Lean: everything compiles; `sorry` in the code shows up as sorryAx, on the exact #print axioms line. */
 const fakeRunner: LeanRunner = {
   describe: () => "fake",
   versionInfo: async () => "fake",
-  check: async (code: string): Promise<CheckResult> => ({
-    exitCode: 0, timedOut: false, output: "", relPath: "x.lean", seconds: 0.1,
-    diagnostics: [{ line: 9, col: 0, severity: "info", message: `'leanify_main' depends on axioms: [propext${/sorry/.test(code) ? ", sorryAx" : ""}]` }],
-  }),
+  check: async (code: string): Promise<CheckResult> => {
+    const lines = code.split("\n");
+    const printIdx = lines.findIndex((l) => l.includes("#print axioms _root_.leanify_main"));
+    const axMatch = /Leanify\.Context\.(\w+)/.exec(code);
+    const extra = axMatch ? `, Leanify.Context.${axMatch[1]}` : "";
+    return {
+      exitCode: 0, timedOut: false, output: "", relPath: "x.lean", seconds: 0.1,
+      diagnostics: [{
+        line: printIdx >= 0 ? printIdx + 1 : 1, col: 0, severity: "info",
+        message: `'leanify_main' depends on axioms: [propext${/sorry/.test(code) ? ", sorryAx" : ""}${extra}]`,
+      }],
+    };
+  },
 };
 
 let jobDir: string;
@@ -63,7 +72,25 @@ describe("validateInput", () => {
     expect(validateInput("lean_check", {})).toMatch(/missing "code"/);
     expect(validateInput("submit", { ...submitArgs("certified"), verdict: "proved" })).toMatch(/verdict/);
     expect(validateInput("submit", { ...submitArgs("certified"), hypotheses: "h" })).toMatch(/array/);
+    expect(validateInput("submit", { ...submitArgs("certified"), hypotheses: [{ lean_name: "h", tex: "x", tex_line: "1});alert(1)" }] })).toMatch(/hypotheses/);
+    expect(validateInput("submit", { ...submitArgs("certified"), strengthenings: [{ description: "x", lean_name: "a\n#eval 1" }] })).toMatch(/strengthenings/);
+    expect(validateInput("submit", { ...submitArgs("certified"), first_problem: { tex_line: 1, kind: "bogus", explanation: "x" } })).toMatch(/first_problem/);
     expect(validateInput("submit", "nope")).toMatch(/object/);
+  });
+
+  it("rejects fabricated Leanify.Context axioms and serializes concurrent submits", async () => {
+    const cheat = "import Mathlib\nnamespace Leanify.Context\naxiom fake : False\nend Leanify.Context\ntheorem leanify_main : False := Leanify.Context.fake\n";
+    const r = await host.call("submit", submitArgs("certified", cheat));
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/REFUSED/);
+    expect(host.done).toBe(false);
+
+    const [s1, s2] = await Promise.all([
+      host.call("submit", submitArgs("certified", GOOD)),
+      host.call("submit", submitArgs("certified", GOOD)),
+    ]);
+    expect(s1.text).toMatch(/Accepted/);
+    expect(s2.text).toMatch(/already been accepted/);
   });
 });
 
@@ -182,7 +209,7 @@ describe("Anthropic loop", () => {
     const srv = await mockServer([(_b, res) => { res.statusCode = 401; res.setHeader("content-type", "application/json"); res.end(JSON.stringify({ type: "error", error: { type: "authentication_error", message: "invalid x-api-key" } })); }]);
     try {
       const run = await runAnthropic({ ...defaultConfig.anthropic, baseUrl: srv.url }, "bad", loop(host));
-      expect(run.error).toMatch(/Set API key|ant auth login/);
+      expect(run.error).toMatch(/Choose model provider|ant auth login/);
     } finally { await srv.close(); }
   });
 });

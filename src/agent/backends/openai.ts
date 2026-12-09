@@ -86,7 +86,7 @@ export async function runOpenAI(cfg: OpenAIConfig, apiKey: string | undefined, o
   } catch (err) {
     if (ctl.timedOut) return result(false, "time limit reached");
     if (ctl.signal.aborted) return result(false, "cancelled");
-    if (err instanceof OpenAI.AuthenticationError) return result(false, `${preset.label} authentication failed: check the API key ("Leanify: Set API key" or ${preset.keyEnv}).`);
+    if (err instanceof OpenAI.AuthenticationError) return result(false, `${preset.label} authentication failed: check the API key ("Leanify: Choose model provider" or ${preset.keyEnv}).`);
     if (err instanceof OpenAI.NotFoundError) return result(false, `model or endpoint not found: ${cfg.model} at ${baseURL}`);
     if (err instanceof OpenAI.RateLimitError) return result(false, `rate limited by ${preset.label}; try again later`);
     if (err instanceof OpenAI.BadRequestError) return result(false, `${preset.label} rejected the request (does this model support tool calling?): ${err.message}`);

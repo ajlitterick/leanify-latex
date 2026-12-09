@@ -1,5 +1,6 @@
 // Command-line front end, for development and scripting (usage text below).
 
+import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import { mergeConfig, LeanifyConfig, secretsFromEnv, configProblem, describeAgent, ProviderId } from "./config";
@@ -31,6 +32,20 @@ function usage(): never {
   console.error(USAGE);
   process.exit(2);
 }
+
+const VALUE_FLAGS = new Set(["--config", "--provider", "--preset", "--model", "--claimed", "--context", "--html", "--dot"]);
+
+function positionalArgs(args: string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    if (VALUE_FLAGS.has(args[i])) { i++; continue; }
+    if (args[i].startsWith("--")) continue;
+    out.push(args[i]);
+  }
+  return out;
+}
+
+const uniqueSuffix = () => crypto.randomBytes(3).toString("hex");
 
 function opt(args: string[], name: string): string | undefined {
   const i = args.indexOf(name);
@@ -75,24 +90,27 @@ async function main() {
   if (cmd === "test-connection") {
     console.log(`runner: ${runner.describe()}`);
     console.log(await runner.versionInfo());
-    const r = await runner.check("import Mathlib\n\nexample : (2 : ℕ) + 2 = 4 := by norm_num\n#check Nat.Prime\n", "LeanifySmoke");
+    const r = await runner.check("import Mathlib\n\nexample : (2 : ℕ) + 2 = 4 := by norm_num\n#check Nat.Prime\n", `LeanifySmoke_${uniqueSuffix()}`);
     console.log(`smoke test: exit ${r.exitCode} in ${r.seconds.toFixed(1)}s\n${formatDiagnostics(r.diagnostics)}`);
     process.exit(r.exitCode === 0 ? 0 : 1);
   }
 
   if (cmd === "verify") {
-    const file = args[0] ?? usage();
-    const ci = args.indexOf("--claimed");
-    const claimed = (ci >= 0 ? args[ci + 1] : "certified") as Verdict;
-    const out = await verifyCode(runner, fs.readFileSync(file, "utf8"), "LeanifyVerify", claimed);
+    const file = positionalArgs(args)[0] ?? usage();
+    const claimed = (opt(args, "--claimed") ?? "certified") as Verdict;
+    const ctxFlag = opt(args, "--context");
+    const allowedContext = ctxFlag !== undefined ? ctxFlag.split(",").map((s) => s.trim()).filter(Boolean) : undefined;
+    const out = await verifyCode(runner, fs.readFileSync(file, "utf8"), `LeanifyVerify_${uniqueSuffix()}`, claimed, ac.signal,
+      allowedContext !== undefined ? { allowedContext } : undefined);
     console.log(JSON.stringify({ verdict: out.verdict, axioms: out.axioms, contextUsed: out.contextUsed, issues: out.issues }, null, 2));
     process.exit(out.verdict === claimed ? 0 : 1);
   }
 
   if (cmd === "probe") {
-    const file = args[0] ?? usage();
-    const hyps = args.slice(1).filter((a) => !a.startsWith("--") && a !== args[args.indexOf("--config") + 1]);
-    const red = await probeUnused(runner, fs.readFileSync(file, "utf8"), "LeanifyProbe", hyps, undefined, console.log);
+    const pos = positionalArgs(args);
+    const file = pos[0] ?? usage();
+    const hyps = pos.slice(1);
+    const red = await probeUnused(runner, fs.readFileSync(file, "utf8"), `LeanifyProbe_${uniqueSuffix()}`, hyps, ac.signal, console.log);
     console.log(`redundant: ${red.join(", ") || "none"}`);
     return;
   }

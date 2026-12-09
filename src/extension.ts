@@ -369,8 +369,11 @@ async function dispute(uri?: vscode.Uri, id?: string) {
   if (t.env.disputed) {
     const pick = await vscode.window.showInformationMessage(`Leanify: you already dispute this verdict${t.env.disputed.text ? ` ("${t.env.disputed.text}")` : ""}.`, "Withdraw the dispute");
     if (pick) {
+      const start = t.doc.lineAt(t.env.disputed.line - 1).range.start;
+      const endLine = Math.min((t.env.disputed.endLine ?? t.env.disputed.line) - 1, t.doc.lineCount - 1);
+      const end = t.doc.lineAt(endLine).rangeIncludingLineBreak.end;
       const edit = new vscode.WorkspaceEdit();
-      edit.delete(t.doc.uri, t.doc.lineAt(t.env.disputed.line - 1).rangeIncludingLineBreak);
+      edit.delete(t.doc.uri, new vscode.Range(start, end));
       await vscode.workspace.applyEdit(edit);
     }
     return;
@@ -439,9 +442,12 @@ async function checkMany(ctx: vscode.ExtensionContext, doc: vscode.TextDocument,
   let ids: Set<string>;
   if (forId) {
     ids = new Set();
+    const visited = new Set<string>();
     const visit = (id: string) => {
+      if (visited.has(id)) return;
+      visited.add(id);
       const n = byId.get(id);
-      if (!n || ids.has(id)) return;
+      if (!n) return;
       if (n.status === "unchecked" || n.status === "stale") ids.add(id);
       else if (n.status === "certified") n.missing.forEach(visit);
     };
@@ -498,7 +504,7 @@ async function testConnection() {
     try {
       const v = await runner.versionInfo();
       output.appendLine(v);
-      const r = await runner.check("import Mathlib\n\nexample : (2 : ℕ) + 2 = 4 := by norm_num\n", "LeanifySmoke");
+      const r = await runner.check("import Mathlib\n\nexample : (2 : ℕ) + 2 = 4 := by norm_num\n", `LeanifySmoke_${crypto.randomBytes(3).toString("hex")}`);
       output.appendLine(`smoke test: exit ${r.exitCode} in ${r.seconds.toFixed(1)}s\n${formatDiagnostics(r.diagnostics)}${r.exitCode ? "\n" + r.output : ""}`);
       if (r.exitCode === 0) vscode.window.showInformationMessage(`Leanify: Lean works (${v.split("\n")[0]}; ${r.seconds.toFixed(1)}s).`);
       else vscode.window.showErrorMessage("Leanify: Lean smoke test failed; see the Leanify output.");

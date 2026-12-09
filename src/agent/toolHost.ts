@@ -6,7 +6,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { LeanRunner } from "../lean/runner";
 import { formatDiagnostics } from "../lean/diagnostics";
-import { staticCheck, verifyCode, verifyStrengthenings, Verdict } from "../lean/verify";
+import { LEAN_IDENT, staticCheck, verifyCode, verifyStrengthenings, Verdict } from "../lean/verify";
 import { JobFile, Submission } from "./types";
 
 export const VERDICTS = ["certified", "refuted", "step_failed", "statement_only", "unformalisable"] as const;
@@ -92,9 +92,33 @@ export function validateInput(name: string, input: unknown): string | undefined 
     const errs = [str("verdict"), str("lean_code"), str("back_translation"), str("summary"), str("formalisation_notes", false)].filter(Boolean);
     if (!errs.length && !(VERDICTS as readonly string[]).includes(o.verdict as string)) errs.push(`"verdict" must be one of ${VERDICTS.join(", ")}`);
     for (const k of ["hypotheses", "suspected_unused", "strengthenings"]) if (o[k] !== undefined && !Array.isArray(o[k])) errs.push(`"${k}" must be an array`);
+    if (Array.isArray(o.hypotheses)) {
+      for (const h of o.hypotheses) {
+        if (!h || typeof h !== "object" || Array.isArray(h) || typeof (h as any).lean_name !== "string" || typeof (h as any).tex !== "string" ||
+          ((h as any).tex_line !== undefined && (typeof (h as any).tex_line !== "number" || !Number.isInteger((h as any).tex_line)))) {
+          errs.push(`"hypotheses" items need string lean_name, string tex, and optional integer tex_line`);
+          break;
+        }
+      }
+    }
+    if (Array.isArray(o.suspected_unused) && !o.suspected_unused.every((x) => typeof x === "string"))
+      errs.push(`"suspected_unused" items must be strings`);
+    if (Array.isArray(o.strengthenings)) {
+      for (const s of o.strengthenings) {
+        if (!s || typeof s !== "object" || Array.isArray(s) || typeof (s as any).description !== "string" ||
+          ((s as any).lean_name !== undefined && (typeof (s as any).lean_name !== "string" || !LEAN_IDENT.test((s as any).lean_name)))) {
+          errs.push(`"strengthenings" items need string description and optional valid Lean identifier lean_name`);
+          break;
+        }
+      }
+    }
     const fp = o.first_problem as Record<string, unknown> | undefined;
-    if (fp !== undefined && (typeof fp !== "object" || typeof fp.tex_line !== "number" || typeof fp.explanation !== "string"))
-      errs.push(`"first_problem" needs integer tex_line, kind and explanation`);
+    if (fp !== undefined && (typeof fp !== "object" || !fp || Array.isArray(fp) ||
+      typeof fp.tex_line !== "number" || !Number.isInteger(fp.tex_line) ||
+      (fp.lean_line !== undefined && (typeof fp.lean_line !== "number" || !Number.isInteger(fp.lean_line))) ||
+      typeof fp.kind !== "string" || !PROBLEM_KINDS.includes(fp.kind) ||
+      typeof fp.explanation !== "string"))
+      errs.push(`"first_problem" needs integer tex_line, valid kind and string explanation`);
     return errs.length ? errs.join("; ") : undefined;
   }
   return `unknown tool ${name}`;
@@ -102,7 +126,9 @@ export function validateInput(name: string, input: unknown): string | undefined 
 
 export class ToolHost {
   private attempt = 0;
+  private submitCount = 0;
   private rejections = 0;
+  private submitLock: Promise<void> = Promise.resolve();
   /** True once a submission has been accepted: the agent loop can stop. */
   done = false;
 
@@ -117,11 +143,17 @@ export class ToolHost {
     const o = input as Record<string, unknown>;
     try {
       if (name === "lean_check") return await this.leanCheck(o.code as string);
-      return await this.submit(o as unknown as Submission);
+      return await this.submitSerialized(o as unknown as Submission);
     } catch (e: any) {
       this.log(`tool ${name} failed: ${e?.stack ?? e}`);
       return { text: `internal error: ${e?.message ?? e}`, isError: true };
     }
+  }
+
+  private submitSerialized(s: Submission): Promise<ToolOutcome> {
+    const run = this.submitLock.then(() => this.submit(s));
+    this.submitLock = run.then(() => undefined, () => undefined);
+    return run;
   }
 
   private async leanCheck(code: string): Promise<ToolOutcome> {
@@ -142,10 +174,13 @@ export class ToolHost {
   }
 
   private async submit(s: Submission): Promise<ToolOutcome> {
+    if (this.done) return { text: "A submission has already been accepted. Stop now.", isError: false };
     const code = s.lean_code;
+    const subNum = ++this.submitCount;
+    const allowedContext = this.job.contextAxioms.map((a) => a.name);
     if (this.job.mode === "explore") {
       const keys = (s.strengthenings ?? []).map((x) => x.lean_name).filter((k): k is string => !!k);
-      const v = await verifyStrengthenings(this.runner, code, `${this.job.id}_explore`, keys, this.signal);
+      const v = await verifyStrengthenings(this.runner, code, `${this.job.id}_explore_${subNum}`, keys, this.signal, { allowedContext });
       fs.writeFileSync(path.join(this.jobDir, "result.json"),
         JSON.stringify({ submission: s, strengtheningOk: Object.fromEntries(v.ok) }, null, 2), "utf8");
       const failed = keys.filter((k) => !v.ok.get(k));
@@ -156,7 +191,7 @@ export class ToolHost {
     }
 
     const claimed = s.verdict as Verdict;
-    const out = await verifyCode(this.runner, code, `${this.job.id}_final`, claimed, this.signal);
+    const out = await verifyCode(this.runner, code, `${this.job.id}_final_${subNum}`, claimed, this.signal, { allowedContext });
     this.log(`submit: claimed ${claimed}, Lean says ${out.verdict}; issues: ${out.issues.join(" | ")}`);
     const mismatch = out.verdict === "rejected" ||
       ((claimed === "certified" || claimed === "refuted") && out.verdict !== claimed);

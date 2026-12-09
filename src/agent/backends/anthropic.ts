@@ -28,7 +28,7 @@ export async function runAnthropic(cfg: AnthropicConfig, apiKey: string | undefi
     ...(official ? { eager_input_streaming: true } : {}),
   }));
   // Haiku 4.5 and older models predate adaptive thinking; everything current accepts it.
-  const adaptive = !/claude-(3|haiku-4|sonnet-4-5|opus-4-5|opus-4-1|opus-4-0|sonnet-4-0)/.test(cfg.model);
+  const adaptive = !/claude-(3|haiku-4|sonnet-4-[05]|sonnet-4-2025|opus-4-[015]|opus-4-2025)/.test(cfg.model);
 
   const messages: Anthropic.Beta.BetaMessageParam[] = [{ role: "user", content: o.task }];
   const tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
@@ -113,7 +113,7 @@ export async function runAnthropic(cfg: AnthropicConfig, apiKey: string | undefi
     if (ctl.timedOut) return result(false, "time limit reached");
     if (ctl.signal.aborted) return result(false, "cancelled");
     if (err instanceof Anthropic.AuthenticationError)
-      return result(false, "Anthropic authentication failed: set an API key (\"Leanify: Set API key\" or ANTHROPIC_API_KEY), or run `ant auth login`.");
+      return result(false, "Anthropic authentication failed: set an API key (\"Leanify: Choose model provider\" or ANTHROPIC_API_KEY), or run `ant auth login`.");
     if (err instanceof Anthropic.NotFoundError) return result(false, `model not found: ${cfg.model}`);
     if (err instanceof Anthropic.RateLimitError) return result(false, "rate limited by the Anthropic API; try again later");
     if (err instanceof Anthropic.APIError) return result(false, `Anthropic API error ${err.status}: ${err.message}`);

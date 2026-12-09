@@ -51,6 +51,23 @@ describe("parseTex", () => {
     expect(d.envs[0]).toMatchObject({ title: "Main", label: "thm:x", beginLine: 1, endLine: 4 });
     expect(d.envs[0].body).toContain("enumerate");
     expect(stripComment("50\\% done % comment")).toBe("50\\% done ");
+    expect(stripComment("x = 1 \\\\% \\end{theorem}")).toBe("x = 1 \\\\");
+    expect(stripComment("x = 1 \\\\\\% not a comment")).toBe("x = 1 \\\\\\% not a comment");
+  });
+
+  it("ignores labels inside nested environments when finding the theorem label", () => {
+    const t = [
+      "\\begin{theorem}",
+      "\\begin{equation}\\label{eq:inside} x = 1 \\end{equation}",
+      "\\label{thm:outer}",
+      "\\end{theorem}",
+      "\\begin{lemma}",
+      "\\begin{equation}\\label{eq:only} y = 2 \\end{equation}",
+      "\\end{lemma}",
+    ].join("\n");
+    const d = parseTex(t);
+    expect(d.envs[0].label).toBe("thm:outer");
+    expect(d.envs[1].label).toBeUndefined();
   });
 
   it("supports custom theorem environments and starred variants", () => {

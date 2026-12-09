@@ -1,11 +1,13 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
+vi.mock("vscode", () => ({}));
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { parseTex } from "../src/tex/parse";
 import { buildTask, contextAxioms, contextProse, notesFor } from "../src/agent/prompt";
 import { lookup, store, meaningHash, contextHash } from "../src/cache";
-import { buildBlueprint, renderText } from "../src/blueprint";
+import { buildBlueprint, renderDot, renderText } from "../src/blueprint";
+import { renderResultHtml } from "../src/ui/resultView";
 import { LeanifyResult } from "../src/agent/types";
 import { Verdict } from "../src/lean/verify";
 
@@ -163,5 +165,40 @@ describe("disputed results in the blueprint", () => {
     expect(st("lem:two").status).toBe("disputed");
     expect(st("thm:x").status).not.toBe("fully_certified");
     expect(renderText(bp)).toMatch(/disputed/);
+  });
+
+  it("tracks endLine on multi-line disputes and marks stale session results", () => {
+    const t = text.replace(
+      "% leanify-disputed: the reversed notation makes this true",
+      "% leanify-disputed: line one\n% leanify-disputed: line two",
+    );
+    const d = parseTex(t);
+    const disp = d.byLabel.get("thm:x")!.disputed!;
+    expect(disp.endLine).toBe(disp.line + 1);
+    // Session result whose meaningHash no longer matches becomes stale
+    const d2 = parseTex(text.replace("if $b$ divides $a$", "if $a$ divides $b$"));
+    const staleRes = fake(parseTex(text), "lem:two", "unformalisable");
+    const bp = buildBlueprint(d2, "n.tex", fs.mkdtempSync(path.join(os.tmpdir(), "leanify-sess-")), (e) => (e.id === "lem:two" ? staleRes : undefined));
+    expect(bp.nodes.find((n) => n.id === "lem:two")!.status).toBe("stale");
+  });
+
+  it("escapes backslashes in DOT output and renders result HTML with nonce CSP and no inline onclick", () => {
+    const t = '\\begin{theorem}[$\\ell^2$ "bound"]\nX.\n\\end{theorem}';
+    const d = parseTex(t);
+    const bp = buildBlueprint(d, "b.tex", fs.mkdtempSync(path.join(os.tmpdir(), "leanify-dot-")));
+    expect(renderDot(bp)).toContain('\\"bound\\"');
+    expect(renderDot(bp)).toContain("\\\\ell");
+
+    const id = d.envs[0].id;
+    const r: any = {
+      ...fake(d, id, "step_failed"),
+      hypotheses: [{ lean_name: "h", tex: "<img src=x onerror=alert(1)>", tex_line: "1});evil();//" }],
+      firstProblem: { tex_line: 1, kind: "gap", explanation: "<b>bad</b>" },
+    };
+    const html = renderResultHtml(r, "X.", { cspSource: "vscode-webview://test", nonce: "abc123" });
+    expect(html).toContain("script-src 'nonce-abc123'");
+    expect(html).not.toContain("onclick=");
+    expect(html).not.toContain("evil()");
+    expect(html).toContain("&lt;img src=x onerror=alert(1)&gt;");
   });
 });

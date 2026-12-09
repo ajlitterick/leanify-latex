@@ -26,7 +26,7 @@ async function handle(req: any) {
       return send({ jsonrpc: "2.0", id, result: {
         protocolVersion: params?.protocolVersion ?? "2024-11-05",
         capabilities: { tools: {} },
-        serverInfo: { name: "leanify", version: "0.2.0" },
+        serverInfo: { name: "leanify", version: "0.4.0" },
       } });
     case "ping":
       return send({ jsonrpc: "2.0", id, result: {} });
@@ -45,13 +45,12 @@ async function handle(req: any) {
 
 log(`server started (mode ${job.mode}, runner ${runner.describe()})`);
 const rl = readline.createInterface({ input: process.stdin });
-const pending = new Set<Promise<void>>();
+let queue: Promise<void> = Promise.resolve();
 rl.on("line", (line) => {
   if (!line.trim()) return;
   let req;
   try { req = JSON.parse(line); } catch { return; }
-  const p = handle(req).catch((e) => log(`error: ${e?.stack ?? e}`)).finally(() => pending.delete(p));
-  pending.add(p);
+  queue = queue.then(() => handle(req)).catch((e) => log(`error: ${e?.stack ?? e}`));
 });
 // Finish in-flight calls before exiting when the client closes stdin.
-rl.on("close", () => { void Promise.allSettled([...pending]).then(() => process.exit(0)); });
+rl.on("close", () => { void queue.finally(() => process.exit(0)); });

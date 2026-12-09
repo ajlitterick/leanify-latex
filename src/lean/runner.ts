@@ -1,6 +1,6 @@
 // Compile a Lean file inside a Lean+Mathlib project, locally or on a remote machine over ssh.
 
-import { spawn } from "child_process";
+import { spawn, spawnSync, ChildProcess } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
 import { RunnerConfig } from "../config";
@@ -33,31 +33,40 @@ export function safeModuleName(name: string): string {
   return s.slice(0, 80);
 }
 
+function killTree(child: ChildProcess) {
+  if (child.pid === undefined || child.exitCode !== null) return;
+  if (process.platform === "win32") {
+    spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true });
+  } else {
+    try { process.kill(-child.pid, "SIGTERM"); } catch { try { child.kill("SIGTERM"); } catch { /* ignore */ } }
+  }
+}
+
 function run(cmd: string, args: string[], opts: { cwd?: string; input?: string; timeoutMs: number; signal?: AbortSignal; env?: NodeJS.ProcessEnv }):
   Promise<{ code: number; out: string; timedOut: boolean }> {
   return new Promise((resolve) => {
     let out = "";
     let timedOut = false;
-    let child;
+    let child: ChildProcess;
     try {
-      child = spawn(cmd, args, { cwd: opts.cwd, env: opts.env ?? process.env, windowsHide: true });
+      child = spawn(cmd, args, { cwd: opts.cwd, env: opts.env ?? process.env, windowsHide: true, detached: process.platform !== "win32" });
     } catch (e: any) {
       resolve({ code: -1, out: String(e?.message ?? e), timedOut: false });
       return;
     }
-    const kill = () => { try { child.kill(); } catch { /* ignore */ } };
+    const kill = () => killTree(child);
     const timer = setTimeout(() => { timedOut = true; kill(); }, opts.timeoutMs);
     opts.signal?.addEventListener("abort", kill, { once: true });
-    child.stdout.on("data", (d: Buffer) => (out += d.toString("utf8")));
-    child.stderr.on("data", (d: Buffer) => (out += d.toString("utf8")));
+    child.stdout!.on("data", (d: Buffer) => (out += d.toString("utf8")));
+    child.stderr!.on("data", (d: Buffer) => (out += d.toString("utf8")));
     child.on("error", (e: Error) => { out += `\n[spawn error] ${e.message}`; });
     child.on("close", (code: number | null) => {
       clearTimeout(timer);
       opts.signal?.removeEventListener("abort", kill);
       resolve({ code: timedOut ? 124 : code ?? -1, out, timedOut });
     });
-    if (opts.input !== undefined) child.stdin.end(opts.input, "utf8");
-    else child.stdin.end();
+    if (opts.input !== undefined) child.stdin!.end(opts.input, "utf8");
+    else child.stdin!.end();
   });
 }
 
@@ -110,7 +119,7 @@ class SshRunner implements LeanRunner {
 
   private prelude(): string {
     return [
-      `cd ${shq(this.cfg.projectPath)} || { echo "leanify: no such project ${this.cfg.projectPath}"; exit 2; }`,
+      `cd ${shq(this.cfg.projectPath)} || { printf 'leanify: no such project %s\\n' ${shq(this.cfg.projectPath)}; exit 2; }`,
       this.cfg.preamble,
       `export LEANIFY_PROJECT="$PWD"`,
     ].filter(Boolean).join("\n");
@@ -126,14 +135,20 @@ class SshRunner implements LeanRunner {
   async check(code: string, name: string, signal?: AbortSignal): Promise<CheckResult> {
     const rel = path.posix.join(this.cfg.subdir, safeModuleName(name) + ".lean");
     const codeB64 = Buffer.from(code, "utf8").toString("base64").replace(/(.{76})/g, "$1\n");
-    const t = this.cfg.timeoutSeconds;
+    const t = Math.max(1, Math.trunc(Number(this.cfg.timeoutSeconds) || 600));
     const script = `${this.prelude()}
 mkdir -p ${shq(path.posix.dirname(rel))}
 base64 -d > ${shq(rel)} <<'__LEANIFY_CODE__'
 ${codeB64}
 __LEANIFY_CODE__
 ${this.cfg.warmCommand ? `( ${this.cfg.warmCommand} ) >/dev/null 2>&1 || true` : ""}
-timeout ${t} lake env lean --json ${shq(rel)}
+if command -v timeout >/dev/null 2>&1; then
+  timeout ${t} lake env lean --json ${shq(rel)}
+elif command -v gtimeout >/dev/null 2>&1; then
+  gtimeout ${t} lake env lean --json ${shq(rel)}
+else
+  lake env lean --json ${shq(rel)}
+fi
 rc=$?
 ${this.cfg.keepFiles ? "" : `rm -f ${shq(rel)}`}
 exit $rc

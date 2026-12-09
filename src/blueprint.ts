@@ -3,7 +3,7 @@
 
 import { TexDocument, TexEnv, envDisplayName } from "./tex/parse";
 import { directDeps, dependencyOrder } from "./tex/deps";
-import { CacheLookup, lookup, remap } from "./cache";
+import { CacheLookup, lookup, meaningHash, remap } from "./cache";
 import { LeanifyResult } from "./agent/types";
 
 export type NodeStatus =
@@ -64,7 +64,12 @@ export function buildBlueprint(
     if (e.role !== "result") continue;
     let c = lookup(cacheDir, doc, e);
     const x = extra?.(e);
-    if (x && (c.kind === "miss" || Date.parse(x.timestamp) > Date.parse(c.result.timestamp))) c = { kind: "hit", result: remap(x, e) };
+    if (x && (c.kind === "miss" || Date.parse(x.timestamp) > Date.parse(c.result.timestamp))) {
+      const remapped = remap(x, e);
+      c = x.meaningHash !== undefined && x.meaningHash !== meaningHash(doc, e)
+        ? { kind: "stale", result: remapped, reasons: ["your notes or the notation defined in the text changed"] }
+        : { kind: "hit", result: remapped };
+    }
     looked.set(e.id, c);
   }
 
@@ -358,7 +363,7 @@ ${opts.interactive ? `<div class="toolbar">${unchecked ? `<button id="checkAll">
 
 /** Graphviz DOT, for people who want to lay the graph out themselves. */
 export function renderDot(bp: Blueprint): string {
-  const q = (s: string) => `"${s.replace(/"/g, '\\"')}"`;
+  const q = (s: string) => `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\r?\n/g, "\\n")}"`;
   const lines = [`digraph blueprint {`, `  rankdir=TB; node [shape=box, style="rounded,filled", fontname="Helvetica"];`];
   for (const n of bp.nodes) {
     const st = STYLE[n.status];

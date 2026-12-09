@@ -2,14 +2,17 @@
 // the certificate is whatever Lean itself reports for `leanify_main` / `leanify_counterexample`.
 
 import { LeanRunner, CheckResult } from "./runner";
-import { parseAxioms } from "./diagnostics";
+import { parseAxiomsFromDiagnostics } from "./diagnostics";
 
 export const MAIN = "leanify_main";
 export const COUNTEREXAMPLE = "leanify_counterexample";
 export const CONTEXT_NS = "Leanify.Context";
 export const STANDARD_AXIOMS = new Set(["propext", "Classical.choice", "Quot.sound"]);
+export const LEAN_IDENT = /^[A-Za-z_][A-Za-z0-9_']*$/;
 
-/** Replace comments and string literals with spaces (keeping line structure). */
+const IDENT_CHAR = /[A-Za-z0-9_'\u00C0-\uFFFF]/;
+
+/** Replace comments, string literals, raw strings and char literals with spaces (keeping line structure). */
 export function stripLeanComments(code: string): string {
   let out = "";
   let i = 0;
@@ -26,13 +29,35 @@ export function stripLeanComments(code: string): string {
       while (i < code.length && code[i] !== "\n") { out += " "; i++; }
       continue;
     }
+    // Raw string literals: r#"..."#, r##"..."##, ...
+    if (c === "r" && (i === 0 || !IDENT_CHAR.test(code[i - 1]))) {
+      let h = i + 1;
+      while (code[h] === "#") h++;
+      if (h > i + 1 && code[h] === '"') {
+        const hashes = "#".repeat(h - i - 1);
+        const close = '"' + hashes;
+        out += " ".repeat(h - i + 1);
+        i = h + 1;
+        while (i < code.length && !code.startsWith(close, i)) {
+          out += code[i] === "\n" ? "\n" : " "; i++;
+        }
+        if (code.startsWith(close, i)) { out += " ".repeat(close.length); i += close.length; }
+        continue;
+      }
+    }
+    // Character literals: 'a', '\'', '"', '\x41', '\u0041' (must not follow an identifier char, to leave x' primes alone)
+    if (c === "'" && (i === 0 || !IDENT_CHAR.test(code[i - 1]))) {
+      const m = /^'(?:\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|[^\n])|[^'\\\n])'/.exec(code.slice(i, i + 10));
+      if (m) { out += " ".repeat(m[0].length); i += m[0].length; continue; }
+    }
     if (c === '"') {
       out += " "; i++;
       while (i < code.length && code[i] !== '"') {
-        if (code[i] === "\\") { out += " "; i++; }
+        if (code[i] === "\\") { out += " "; i++; if (i >= code.length) break; }
         out += code[i] === "\n" ? "\n" : " "; i++;
       }
-      out += " "; i++; continue;
+      if (i < code.length) { out += " "; i++; }
+      continue;
     }
     out += c; i++;
   }
@@ -42,20 +67,26 @@ export function stripLeanComments(code: string): string {
 export interface StaticIssue { line: number; message: string }
 
 const FORBIDDEN: [RegExp, string][] = [
-  [/\badmit\b/, "`admit`"],
-  [/\bnative_decide\b/, "`native_decide` (trusts the compiler)"],
-  [/\bdecide\s*\+\s*native\b/, "`decide +native` (trusts the compiler)"],
-  [/\bofReduceBool\b|\btrustCompiler\b/, "compiler-trusting axiom"],
-  [/\bimplemented_by\b|\bextern\b/, "`implemented_by`/`extern`"],
-  [/\bunsafe\b/, "`unsafe`"],
-  [/\bpartial\s+def\b/, "`partial def`"],
-  [/\bset_option\s+(debug\.|backward\.|pp\.)/, "suspicious `set_option`"],
-  [/\b(elab|elab_rules|macro_rules|syntax|declare_syntax_cat|run_cmd|run_elab|run_meta|initialize|builtin_initialize)\b/, "metaprogramming command"],
-  [/^\s*(local\s+|scoped\s+)?macro\b/, "metaprogramming command (`macro`)"],
-  [/#eval\b|#exit\b/, "`#eval`/`#exit`"],
-  [/\baddDecl\b|\bmodifyEnv\b/, "environment manipulation"],
-  [/\bopaque\b/, "`opaque`"],
+  [/\badmit\b/g, "`admit`"],
+  [/\bnative_decide\b/g, "`native_decide` (trusts the compiler)"],
+  [/\bdecide\s*\+\s*native\b/g, "`decide +native` (trusts the compiler)"],
+  [/\bofReduceBool\b|\btrustCompiler\b/g, "compiler-trusting axiom"],
+  [/\bimplemented_by\b|\bextern\b/g, "`implemented_by`/`extern`"],
+  [/\bunsafe\b/g, "`unsafe`"],
+  [/\bpartial\s+def\b/g, "`partial def`"],
+  [/\bset_option\s+(?:debug\.|backward\.|pp\.)/g, "suspicious `set_option`"],
+  [/\b(?:elab|elab_rules|macro_rules|syntax|declare_syntax_cat|run_cmd|run_elab|run_meta|initialize|builtin_initialize)\b/g, "metaprogramming command"],
+  [/(?:^|[;\n])\s*(?:(?:local|scoped)\s+)*macro\b/gm, "metaprogramming command (`macro`)"],
+  [/#eval\b|#exit\b/g, "`#eval`/`#exit`"],
+  [/\baddDecl\b|\bmodifyEnv\b/g, "environment manipulation"],
+  [/\bopaque\b/g, "`opaque`"],
 ];
+
+function lineOfIndex(text: string, idx: number): number {
+  let line = 1;
+  for (let i = 0; i < idx; i++) if (text[i] === "\n") line++;
+  return line;
+}
 
 /**
  * Static scan for constructs that could fake a proof. `sorry` is not flagged here: it is
@@ -63,9 +94,14 @@ const FORBIDDEN: [RegExp, string][] = [
  */
 export function staticCheck(code: string): StaticIssue[] {
   const issues: StaticIssue[] = [];
-  const lines = stripLeanComments(code).split("\n");
-  const nsStack: string[] = [];
+  const clean = stripLeanComments(code);
+  const lines = clean.split("\n");
+  const scopes: { kind: "namespace" | "section"; name?: string; hasVar?: boolean }[] = [];
+  let topHasVar = false;
   let seenNonImport = false;
+  let foundMain = false;
+  const currentNs = () => scopes.filter((s) => s.kind === "namespace" && s.name).map((s) => s.name!).join(".");
+
   lines.forEach((l, i) => {
     if (/^\s*import\b/.test(l)) {
       if (seenNonImport) return; // Lean itself rejects late imports
@@ -75,15 +111,52 @@ export function staticCheck(code: string): StaticIssue[] {
       return;
     }
     if (l.trim()) seenNonImport = true;
+
     const ns = /^\s*namespace\s+([\w.]+)/.exec(l);
-    if (ns) nsStack.push(ns[1]);
-    const end = /^\s*end\s+([\w.]+)\s*$/.exec(l);
-    if (end && nsStack.length && nsStack[nsStack.length - 1] === end[1]) nsStack.pop();
-    if (/^\s*(@\[[^\]]*\]\s*)?((private|protected|noncomputable)\s+)*axiom\b/.test(l) && nsStack.join(".") !== CONTEXT_NS)
+    if (ns) for (const part of ns[1].split(".")) scopes.push({ kind: "namespace", name: part });
+
+    const sec = /^\s*(?:noncomputable\s+)?section(?:\s+([\w.]+))?\s*$/.exec(l);
+    if (sec) scopes.push({ kind: "section", name: sec[1] });
+
+    const end = /^\s*end(?:\s+([\w.]+))?\s*$/.exec(l);
+    if (end) {
+      if (!end[1]) {
+        if (scopes.length) scopes.pop();
+      } else {
+        const parts = end[1].split(".").reverse();
+        for (const p of parts) {
+          if (scopes.length && scopes[scopes.length - 1].name === p) scopes.pop();
+        }
+      }
+    }
+
+    if (/(?:^|;)\s*variables?\b/.test(l)) {
+      if (scopes.length) scopes[scopes.length - 1].hasVar = true;
+      else topHasVar = true;
+    }
+
+    if (/(?:^|;)\s*(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|noncomputable|local|scoped)\s+)*axiom\b/.test(l) && currentNs() !== CONTEXT_NS)
       issues.push({ line: i + 1, message: `\`axiom\` outside namespace ${CONTEXT_NS}` });
-    for (const [re, what] of FORBIDDEN) if (re.test(l)) issues.push({ line: i + 1, message: `forbidden: ${what}` });
+
+    if (new RegExp(`\\btheorem\\s+${MAIN}\\b`).test(l)) {
+      foundMain = true;
+      if (currentNs() !== "")
+        issues.push({ line: i + 1, message: `\`theorem ${MAIN}\` must be top-level (not inside namespace ${currentNs()})` });
+      if (topHasVar || scopes.some((s) => s.hasVar))
+        issues.push({ line: i + 1, message: `\`theorem ${MAIN}\` must not depend on \`variable\` declarations; write all binders explicitly` });
+    }
   });
-  if (!new RegExp(`\\btheorem\\s+${MAIN}\\b`).test(lines.join("\n")))
+
+  if (scopes.some((s) => s.kind === "namespace"))
+    issues.push({ line: lines.length, message: `unclosed namespace ${currentNs()}` });
+
+  for (const [re, what] of FORBIDDEN) {
+    re.lastIndex = 0;
+    for (let m; (m = re.exec(clean)); ) {
+      issues.push({ line: lineOfIndex(clean, m.index), message: `forbidden: ${what}` });
+    }
+  }
+  if (!foundMain)
     issues.push({ line: 1, message: `no \`theorem ${MAIN}\` found` });
   return issues;
 }
@@ -106,46 +179,85 @@ export interface VerifyOutcome {
   check: CheckResult;
 }
 
-const okAxioms = (ax: string[]) => ax.every((a) => STANDARD_AXIOMS.has(a) || a.startsWith(CONTEXT_NS + "."));
+export interface VerifyOptions {
+  /** Allowed short (or fully-qualified `Leanify.Context.*`) context axiom names. When provided, any other `Leanify.Context.*` axiom is rejected. */
+  allowedContext?: Iterable<string>;
+}
+
+function makeAxiomAllowlist(opts?: VerifyOptions) {
+  const allowed = opts?.allowedContext !== undefined
+    ? new Set([...opts.allowedContext].map((s) => (s.startsWith(CONTEXT_NS + ".") ? s : `${CONTEXT_NS}.${s}`)))
+    : undefined;
+  const isAllowedContext = (a: string) => a.startsWith(CONTEXT_NS + ".") && (allowed === undefined || allowed.has(a));
+  const okAxioms = (ax: string[]) => ax.every((a) => STANDARD_AXIOMS.has(a) || isAllowedContext(a));
+  return { isAllowedContext, okAxioms };
+}
 
 /**
- * Compile `code` (plus `#print axioms` for the main theorem and, if present, the counterexample)
- * and decide what has actually been proved. Full verdicts (certified/refuted) come only from
- * Lean; `claimed` merely chooses between the partial verdicts when nothing is fully proved.
+ * Compile `code` (plus `#print axioms` for the main theorem and, if present, the counterexample
+ * and a kernel check that the counterexample actually refutes `leanify_main`) and decide what has
+ * actually been proved. Full verdicts (certified/refuted) come only from Lean; `claimed` merely
+ * chooses between the partial verdicts when nothing is fully proved.
  */
 export async function verifyCode(
-  runner: LeanRunner, code: string, name: string, claimed: Verdict, signal?: AbortSignal,
+  runner: LeanRunner, code: string, name: string, claimed: Verdict, signal?: AbortSignal, opts?: VerifyOptions,
 ): Promise<VerifyOutcome> {
   const issues: string[] = [];
   const statics = staticCheck(code);
   for (const s of statics) issues.push(`line ${s.line}: ${s.message}`);
 
-  const hasCex = new RegExp(`\\btheorem\\s+${COUNTEREXAMPLE}\\b`).test(stripLeanComments(code));
-  const full = code.replace(/\s*$/, "") + `\n\n#print axioms ${MAIN}\n` + (hasCex ? `#print axioms ${COUNTEREXAMPLE}\n` : "");
+  const clean = stripLeanComments(code);
+  const hasCex = new RegExp(`\\btheorem\\s+${COUNTEREXAMPLE}\\b`).test(clean);
+  const trimmed = code.replace(/\s*$/, "");
+  const baseLines = trimmed.split("\n").length;
+  const extraLines: string[] = [""];
+  const printLines = new Set<number>();
+  const addLine = (l: string, isPrint = false) => {
+    extraLines.push(l);
+    if (isPrint) printLines.add(baseLines + extraLines.length);
+  };
+  addLine(`#print axioms _root_.${MAIN}`, true);
+  let refutesLine: number | undefined;
+  if (hasCex) {
+    addLine(`#print axioms _root_.${COUNTEREXAMPLE}`, true);
+    refutesLine = baseLines + extraLines.length + 1;
+    addLine(`set_option linter.unusedTactic false in set_option linter.unreachableTactic false in`);
+    addLine(
+      `private theorem _leanify_verify_refutes : False := by ` +
+      `first | exact _root_.${COUNTEREXAMPLE} _root_.${MAIN} ` +
+      `| exact _root_.${COUNTEREXAMPLE} (@_root_.${MAIN}) ` +
+      `| (apply _root_.${COUNTEREXAMPLE}; intros; apply _root_.${MAIN} <;> assumption)`,
+    );
+  }
+  const full = trimmed + "\n" + extraLines.join("\n") + "\n";
+
   const check = await runner.check(full, name, signal);
   const errors = check.diagnostics.filter((d) => d.severity === "error");
   const compiled = !check.timedOut && check.exitCode === 0 && errors.length === 0;
-  const axiomsMap = parseAxioms(check.diagnostics.map((d) => d.message).join("\n"));
+  const axiomsMap = parseAxiomsFromDiagnostics(check.diagnostics, printLines);
   const axioms = axiomsMap.get(MAIN) ?? [];
   const cexAxioms = axiomsMap.get(COUNTEREXAMPLE);
   const usesSorry = axioms.includes("sorryAx");
-  const foreign = [...axioms, ...(cexAxioms ?? [])].filter(
-    (a) => !STANDARD_AXIOMS.has(a) && a !== "sorryAx" && !a.startsWith(CONTEXT_NS + "."));
+  const { isAllowedContext, okAxioms } = makeAxiomAllowlist(opts);
+  const foreign = [...new Set([...axioms, ...(cexAxioms ?? [])].filter(
+    (a) => !STANDARD_AXIOMS.has(a) && a !== "sorryAx" && !isAllowedContext(a)))];
 
   if (check.timedOut) issues.push("Lean timed out");
   if (check.exitCode === 255 || check.exitCode === -1) issues.push(`could not run Lean (exit ${check.exitCode}): ${check.output.slice(0, 300)}`);
+  if (refutesLine !== undefined && errors.some((e) => e.line >= refutesLine!))
+    issues.push(`${COUNTEREXAMPLE} does not refute ${MAIN} (it must prove ¬ (<statement of ${MAIN}>))`);
   for (const e of errors.slice(0, 5)) issues.push(`Lean error at line ${e.line}: ${e.message.split("\n")[0]}`);
   if (compiled && !axiomsMap.has(MAIN)) issues.push(`could not read the axioms of ${MAIN}`);
-  if (foreign.length) issues.push(`non-standard axioms: ${foreign.join(", ")}`);
+  if (foreign.length) issues.push(`non-standard or unlisted axioms: ${foreign.join(", ")}`);
 
   let verdict: Verdict;
-  let contextUsed = axioms.filter((a) => a.startsWith(CONTEXT_NS + "."));
+  let contextUsed = axioms.filter((a) => isAllowedContext(a));
   if (statics.length || foreign.length) verdict = "rejected";
   else if (!compiled) verdict = claimed === "unformalisable" ? "unformalisable" : "rejected";
   else if (!axiomsMap.has(MAIN)) verdict = "rejected";
   else if (cexAxioms && !cexAxioms.includes("sorryAx") && okAxioms(cexAxioms)) {
     verdict = "refuted";
-    contextUsed = cexAxioms.filter((a) => a.startsWith(CONTEXT_NS + "."));
+    contextUsed = cexAxioms.filter((a) => isAllowedContext(a));
   } else if (!usesSorry && okAxioms(axioms)) verdict = "certified";
   else if (claimed === "certified" || claimed === "refuted") {
     verdict = "step_failed";
@@ -175,6 +287,20 @@ function mainSignatureSpan(code: string): { start: number; end: number } | undef
   return undefined;
 }
 
+const BINDER_IDENT = /^[A-Za-z_\u00C0-\uFFFF][A-Za-z0-9_'\u00C0-\uFFFF]*$/;
+
+/** Find the first top-level `:` inside a binder (ignoring `:` nested in parens/brackets). */
+function topLevelColon(inner: string): number {
+  let depth = 0;
+  for (let i = 0; i < inner.length; i++) {
+    const c = inner[i];
+    if (OPEN.includes(c)) depth++;
+    else if (CLOSE.includes(c)) depth--;
+    else if (depth === 0 && c === ":") return i;
+  }
+  return -1;
+}
+
 /** Iterate over the top-level binders of the main signature. */
 function binders(sig: string): { start: number; end: number; open: string; names: string[]; rest: string }[] {
   const out = [];
@@ -188,8 +314,9 @@ function binders(sig: string): { start: number; end: number; open: string; names
       else if (CLOSE.includes(sig[j]) && --depth === 0) break;
     }
     const inner = sig.slice(i + 1, j);
-    const colon = inner.indexOf(":");
-    const names = colon < 0 ? [] : inner.slice(0, colon).trim().split(/\s+/).filter(Boolean);
+    const colon = topLevelColon(inner);
+    const rawNames = colon < 0 ? [] : inner.slice(0, colon).trim().split(/\s+/).filter(Boolean);
+    const names = rawNames.length && rawNames.every((n) => BINDER_IDENT.test(n)) ? rawNames : [];
     out.push({ start: i, end: j + 1, open: sig[i], names, rest: colon < 0 ? inner : inner.slice(colon) });
     i = j + 1;
   }
@@ -241,7 +368,7 @@ export function mainBinderNames(code: string): string[] {
  */
 export async function probeUnused(
   runner: LeanRunner, code: string, baseName: string, hyps: string[], signal?: AbortSignal,
-  log?: (s: string) => void,
+  log?: (s: string) => void, opts?: VerifyOptions,
 ): Promise<string[]> {
   const redundant: string[] = [];
   for (const h of hyps) {
@@ -250,7 +377,7 @@ export async function probeUnused(
     if (!dropped) { log?.(`(could not locate binder ${h})`); continue; }
     const variant = disableAutoImplicit(dropped);
     log?.(`probing hypothesis ${h} ...`);
-    const out = await verifyCode(runner, variant, `${baseName}_drop_${h}`, "certified", signal);
+    const out = await verifyCode(runner, variant, `${baseName}_drop_${h}`, "certified", signal, opts);
     log?.(`  without ${h}: ${out.verdict}`);
     if (out.verdict === "certified") redundant.push(h);
   }
@@ -259,7 +386,7 @@ export async function probeUnused(
 
 /** Check extra theorems leanify_strong_<k>: which compile sorry-free with allowed axioms. */
 export async function verifyStrengthenings(
-  runner: LeanRunner, code: string, name: string, keys: string[], signal?: AbortSignal,
+  runner: LeanRunner, code: string, name: string, keys: string[], signal?: AbortSignal, opts?: VerifyOptions,
 ): Promise<{ ok: Map<string, boolean>; issues: string[] }> {
   const ok = new Map<string, boolean>();
   const statics = staticCheck(code);
@@ -267,13 +394,35 @@ export async function verifyStrengthenings(
     for (const k of keys) ok.set(k, false);
     return { ok, issues: statics.map((s) => `line ${s.line}: ${s.message}`) };
   }
-  const full = code.replace(/\s*$/, "") + "\n\n" + keys.map((k) => `#print axioms ${k}`).join("\n") + "\n";
-  const check = await runner.check(full, name, signal);
-  const ax = parseAxioms(check.diagnostics.map((d) => d.message).join("\n"));
-  const compiled = check.exitCode === 0 && !check.diagnostics.some((d) => d.severity === "error");
+  const issues: string[] = [];
+  const validKeys: string[] = [];
   for (const k of keys) {
+    if (!LEAN_IDENT.test(k)) {
+      ok.set(k, false);
+      issues.push(`invalid strengthening theorem name: ${JSON.stringify(k)}`);
+    } else {
+      validKeys.push(k);
+    }
+  }
+  if (!validKeys.length) return { ok, issues };
+
+  const trimmed = code.replace(/\s*$/, "");
+  const baseLines = trimmed.split("\n").length;
+  const extraLines: string[] = [""];
+  const printLines = new Set<number>();
+  for (const k of validKeys) {
+    extraLines.push(`#print axioms _root_.${k}`);
+    printLines.add(baseLines + extraLines.length);
+  }
+  const full = trimmed + "\n" + extraLines.join("\n") + "\n";
+  const check = await runner.check(full, name, signal);
+  const ax = parseAxiomsFromDiagnostics(check.diagnostics, printLines);
+  const compiled = !check.timedOut && check.exitCode === 0 && !check.diagnostics.some((d) => d.severity === "error");
+  const { okAxioms } = makeAxiomAllowlist(opts);
+  for (const k of validKeys) {
     const a = ax.get(k);
     ok.set(k, compiled && !!a && !a.includes("sorryAx") && okAxioms(a));
   }
-  return { ok, issues: compiled ? [] : ["strengthening file did not compile"] };
+  if (!compiled) issues.push("strengthening file did not compile");
+  return { ok, issues };
 }

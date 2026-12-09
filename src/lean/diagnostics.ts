@@ -55,14 +55,31 @@ export function parseLeanOutput(out: string, fileHint?: string): { diagnostics: 
   return { diagnostics, other };
 }
 
-/** Extract `'name' depends on axioms: [a, b]` / `'name' does not depend on any axioms`. */
+/** Extract `'name' depends on axioms: [a, b]` / `'name' does not depend on any axioms` (whole lines only). */
 export function parseAxioms(out: string): Map<string, string[]> {
   const res = new Map<string, string[]>();
-  const re = /'([^']+)' depends on axioms: \[([^\]]*)\]/g;
-  for (let m; (m = re.exec(out)); ) res.set(m[1], m[2].split(",").map((s) => s.trim()).filter(Boolean));
-  const re2 = /'([^']+)' does not depend on any axioms/g;
-  for (let m; (m = re2.exec(out)); ) res.set(m[1], []);
+  for (const raw of out.split(/\r?\n/)) {
+    const line = raw.trim();
+    const m = /^'([^']+)' depends on axioms: \[([^\]]*)\]$/.exec(line);
+    if (m) {
+      const list = m[2].split(",").map((s) => s.trim()).filter(Boolean);
+      const prev = res.get(m[1]);
+      res.set(m[1], prev ? [...new Set([...prev, ...list])] : list);
+      continue;
+    }
+    const m2 = /^'([^']+)' does not depend on any axioms$/.exec(line);
+    if (m2 && !res.has(m2[1])) res.set(m2[1], []);
+  }
   return res;
+}
+
+/** Extract axioms only from Lean `info` diagnostics on the expected `#print axioms` lines. */
+export function parseAxiomsFromDiagnostics(ds: LeanDiagnostic[], allowedLines?: Set<number>): Map<string, string[]> {
+  const msgs = ds
+    .filter((d) => d.severity === "info" && (!allowedLines || allowedLines.has(d.line)))
+    .map((d) => d.message)
+    .join("\n");
+  return parseAxioms(msgs);
 }
 
 export function formatDiagnostics(ds: LeanDiagnostic[], max = 30): string {

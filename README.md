@@ -51,7 +51,8 @@ wrong proof, because the verdict comes from Lean (see below). The one thing no m
 ### What is sent to the provider
 
 The theorem being checked, its proof, the statements of earlier results and definitions in the same file,
-and the macros from your preamble. Leanify sends nothing else from your disk. Lean's compiler messages
+the running text just before the result (plus earlier paragraphs that introduce notation), any `% leanify:`
+notes that apply to it, and the macros from your preamble. Leanify sends nothing else from your disk. Lean's compiler messages
 on the model's own attempts go back to the model. If your work is confidential, use a local model or
 check your provider's data policy.
 
