@@ -11,6 +11,7 @@ import { buildTask, buildExploreTask, contextAxioms, notesFor } from "./agent/pr
 import { runBackend } from "./agent/backends";
 import { JobFile, LeanifyResult, Submission, Strengthening } from "./agent/types";
 import { cacheDirFor, contextHash, meaningHash, leanVerified, lookup, statementHash, store } from "./cache";
+import { validateExploreDisk, validateSubmission, validateVerification } from "./util/validate";
 
 export interface PipelineOptions {
   texText: string;
@@ -84,8 +85,8 @@ function newJobId(): string {
   return `J${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}_${crypto.randomBytes(2).toString("hex")}`;
 }
 
-function readJson<T>(p: string): T | undefined {
-  try { return JSON.parse(fs.readFileSync(p, "utf8")) as T; } catch { return undefined; }
+function readJsonValidated<T>(p: string, validate: (v: unknown) => T | undefined): T | undefined {
+  try { return validate(JSON.parse(fs.readFileSync(p, "utf8"))); } catch { return undefined; }
 }
 
 export async function runCheck(o: PipelineOptions): Promise<LeanifyResult> {
@@ -151,8 +152,8 @@ export async function runCheck(o: PipelineOptions): Promise<LeanifyResult> {
     if (run.error && !fs.existsSync(path.join(jobDir, "attempts")) && !fs.existsSync(path.join(jobDir, "submission.json")))
       throw new Error(run.error);
 
-    const sub = readJson<Submission>(path.join(jobDir, "submission.json"));
-    const ver = readJson<{ verdict: Verdict; axioms: string[]; contextUsed: string[]; issues: string[] }>(path.join(jobDir, "verification.json"));
+    const sub = readJsonValidated(path.join(jobDir, "submission.json"), validateSubmission);
+    const ver = readJsonValidated(path.join(jobDir, "verification.json"), validateVerification);
     const base = {
       version: 2 as const, texFile: o.texFile, leanVersion: lv, runner: runner.describe(), jobDir,
       env: {
@@ -219,7 +220,7 @@ export async function runCheck(o: PipelineOptions): Promise<LeanifyResult> {
       ...backend, job: ejob, jobDir: eDir, systemPrompt: fs.readFileSync(path.join(o.extensionRoot, "prompts", "explore.md"), "utf8"),
       task: buildExploreTask({ texText: o.texText, target, leanCode: result.leanCode, backTranslation: result.backTranslation, leanVersion: lv }),
     });
-    const er = readJson<{ submission: Submission; strengtheningOk: Record<string, boolean> }>(path.join(eDir, "result.json"));
+    const er = readJsonValidated(path.join(eDir, "result.json"), validateExploreDisk);
     if (er) {
       result.strengthenings = result.strengthenings.filter((s) => !s.verified).concat((er.submission.strengthenings ?? []).map((s) => ({
         description: s.description, lean_name: s.lean_name, verified: !!(s.lean_name && er.strengtheningOk[s.lean_name]),

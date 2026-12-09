@@ -400,15 +400,16 @@ async function showBlueprint(ctx: vscode.ExtensionContext, uri?: vscode.Uri) {
   blueprintPanels.set(key, panel);
   panel.onDidDispose(() => blueprintPanels.delete(key));
   panel.webview.onDidReceiveMessage(async (m) => {
+    if (!m || typeof m !== "object") return;
     const d = await vscode.workspace.openTextDocument(doc.uri);
-    if (m.type === "goto") {
+    if (m.type === "goto" && typeof m.line === "number" && Number.isFinite(m.line)) {
       const ed = await vscode.window.showTextDocument(d, { viewColumn: vscode.ViewColumn.One, preserveFocus: false });
-      const pos = new vscode.Position(Math.max(0, m.line - 1), 0);
+      const pos = new vscode.Position(Math.max(0, Math.trunc(m.line) - 1), 0);
       ed.selection = new vscode.Selection(pos, pos);
       ed.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.InCenterIfOutsideViewport);
-    } else if (m.type === "check") {
-      await checkAtCursor(ctx, d.uri, m.line, false);
-    } else if (m.type === "checkAll" || m.type === "checkFor") {
+    } else if (m.type === "check" && typeof m.line === "number" && Number.isFinite(m.line)) {
+      await checkAtCursor(ctx, d.uri, Math.trunc(m.line), false);
+    } else if (m.type === "checkAll" || (m.type === "checkFor" && typeof m.id === "string")) {
       await checkMany(ctx, d, m.type === "checkFor" ? m.id : undefined);
     } else if (m.type === "export") {
       const target = await vscode.window.showSaveDialog({

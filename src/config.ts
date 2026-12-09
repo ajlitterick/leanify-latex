@@ -99,17 +99,64 @@ export const defaultConfig: LeanifyConfig = {
   probeUnusedHypotheses: true,
 };
 
-/** Deep-merge a partial config (e.g. from a JSON file) over the defaults. */
-export function mergeConfig(partial: any): LeanifyConfig {
-  const p = partial ?? {};
+const isPlainObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const strOr = (v: unknown, d: string) => (typeof v === "string" ? v : d);
+const numOr = (v: unknown, d: number) => (typeof v === "number" && Number.isFinite(v) ? v : d);
+const boolOr = (v: unknown, d: boolean) => (typeof v === "boolean" ? v : d);
+const strArrOr = (v: unknown, d: string[]) => (Array.isArray(v) && v.every((x) => typeof x === "string") ? v : d);
+
+/** Deep-merge a partial config (e.g. from a JSON file) over the defaults, validating field types. */
+export function mergeConfig(partial: unknown): LeanifyConfig {
+  const p = isPlainObj(partial) ? partial : {};
+  const r = isPlainObj(p.runner) ? p.runner : {};
+  const a = isPlainObj(p.agent) ? p.agent : {};
+  const cc = isPlainObj(p.claudeCode) ? p.claudeCode : {};
+  const an = isPlainObj(p.anthropic) ? p.anthropic : {};
+  const oa = isPlainObj(p.openai) ? p.openai : {};
+  const d = defaultConfig;
+  const mode = r.mode === "ssh" || r.mode === "local" ? r.mode : d.runner.mode;
+  const provider: ProviderId = a.provider === "claude-code" || a.provider === "anthropic" || a.provider === "openai" ? a.provider : d.agent.provider;
+  const effort: Effort = an.effort === "low" || an.effort === "medium" || an.effort === "high" || an.effort === "xhigh" || an.effort === "max" ? an.effort : d.anthropic.effort;
+  const preset: OpenAIPresetId = typeof oa.preset === "string" && oa.preset in OPENAI_PRESETS ? (oa.preset as OpenAIPresetId) : d.openai.preset;
   return {
-    runner: { ...defaultConfig.runner, ...(p.runner ?? {}) },
-    agent: { ...defaultConfig.agent, ...(p.agent ?? {}) },
-    claudeCode: { ...defaultConfig.claudeCode, ...(p.claudeCode ?? {}) },
-    anthropic: { ...defaultConfig.anthropic, ...(p.anthropic ?? {}) },
-    openai: { ...defaultConfig.openai, ...(p.openai ?? {}) },
-    explore: p.explore ?? defaultConfig.explore,
-    probeUnusedHypotheses: p.probeUnusedHypotheses ?? defaultConfig.probeUnusedHypotheses,
+    runner: {
+      mode,
+      projectPath: strOr(r.projectPath, d.runner.projectPath),
+      subdir: strOr(r.subdir, d.runner.subdir),
+      preamble: strOr(r.preamble, d.runner.preamble),
+      warmCommand: strOr(r.warmCommand, d.runner.warmCommand),
+      sshExecutable: strOr(r.sshExecutable, d.runner.sshExecutable),
+      host: strOr(r.host, d.runner.host),
+      sshOptions: strArrOr(r.sshOptions, d.runner.sshOptions),
+      lakeExecutable: strOr(r.lakeExecutable, d.runner.lakeExecutable),
+      timeoutSeconds: Math.max(1, numOr(r.timeoutSeconds, d.runner.timeoutSeconds)),
+      keepFiles: boolOr(r.keepFiles, d.runner.keepFiles),
+    },
+    agent: {
+      provider,
+      timeoutMinutes: Math.max(0.1, numOr(a.timeoutMinutes, d.agent.timeoutMinutes)),
+      maxTurns: Math.max(1, Math.trunc(numOr(a.maxTurns, d.agent.maxTurns))),
+    },
+    claudeCode: {
+      executable: strOr(cc.executable, d.claudeCode.executable),
+      model: strOr(cc.model, d.claudeCode.model),
+      maxBudgetUsd: Math.max(0, numOr(cc.maxBudgetUsd, d.claudeCode.maxBudgetUsd)),
+    },
+    anthropic: {
+      model: strOr(an.model, d.anthropic.model) || d.anthropic.model,
+      effort,
+      baseUrl: strOr(an.baseUrl, d.anthropic.baseUrl),
+      refusalFallback: boolOr(an.refusalFallback, d.anthropic.refusalFallback),
+    },
+    openai: {
+      preset,
+      baseUrl: strOr(oa.baseUrl, d.openai.baseUrl),
+      model: strOr(oa.model, d.openai.model),
+      reasoningEffort: strOr(oa.reasoningEffort, d.openai.reasoningEffort),
+      maxTokens: Math.max(0, Math.trunc(numOr(oa.maxTokens, d.openai.maxTokens))),
+    },
+    explore: boolOr(p.explore, d.explore),
+    probeUnusedHypotheses: boolOr(p.probeUnusedHypotheses, d.probeUnusedHypotheses),
   };
 }
 

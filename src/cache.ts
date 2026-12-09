@@ -12,6 +12,7 @@ import * as path from "path";
 import { TexDocument, TexEnv, shortHash } from "./tex/parse";
 import { contextAxioms, contextDefinitions, definitionalProse, notesFor } from "./agent/prompt";
 import { LeanifyResult } from "./agent/types";
+import { validateCachedResult } from "./util/validate";
 
 const norm = (s: string) => s.replace(/\s+/g, " ").trim();
 
@@ -53,9 +54,10 @@ export function cacheDirFor(workDir: string) { return path.join(workDir, ".leani
 
 export function lookup(cacheDir: string, doc: TexDocument, target: TexEnv, opts: { leanVersion?: string } = {}): CacheLookup {
   const file = path.join(cacheDir, cacheKey(doc, target) + ".json");
-  let r: LeanifyResult;
-  try { r = JSON.parse(fs.readFileSync(file, "utf8")); } catch { return { kind: "miss" }; }
-  if (r.version !== 2) return { kind: "miss" };
+  let raw: unknown;
+  try { raw = JSON.parse(fs.readFileSync(file, "utf8")); } catch { return { kind: "miss" }; }
+  const r = validateCachedResult(raw);
+  if (!r) return { kind: "miss" };
   const reasons: string[] = [];
   for (const d of r.deps ?? []) {
     const e = doc.envs.find((x) => x.id === d.id);
@@ -75,7 +77,10 @@ export function lookup(cacheDir: string, doc: TexDocument, target: TexEnv, opts:
 
 export function store(cacheDir: string, doc: TexDocument, target: TexEnv, r: LeanifyResult) {
   fs.mkdirSync(cacheDir, { recursive: true });
-  fs.writeFileSync(path.join(cacheDir, cacheKey(doc, target) + ".json"), JSON.stringify(r, null, 2), "utf8");
+  const dest = path.join(cacheDir, cacheKey(doc, target) + ".json");
+  const tmp = `${dest}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(r, null, 2), "utf8");
+  fs.renameSync(tmp, dest);
 }
 
 /** Move line numbers stored in a cached result to where the statement and proof are now. */

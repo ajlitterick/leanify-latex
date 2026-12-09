@@ -5,6 +5,7 @@ import { TexDocument, TexEnv, envDisplayName } from "./tex/parse";
 import { directDeps, dependencyOrder } from "./tex/deps";
 import { CacheLookup, lookup, meaningHash, remap } from "./cache";
 import { LeanifyResult } from "./agent/types";
+import { html, joinHtml, raw } from "./util/html";
 
 export type NodeStatus =
   | "fully_certified"   // certified, and so is everything it relies on
@@ -202,8 +203,6 @@ export function layout(bp: Blueprint): { placed: Placed[]; width: number; height
 // ---------------------------------------------------------------------------------------------
 // Rendering
 
-const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!));
-
 /** Fill / border / symbol per status. Status is never shown by colour alone. */
 export const STYLE: Record<NodeStatus, { fill: string; stroke: string; sym: string; dash?: string }> = {
   fully_certified: { fill: "#cfe8d1", stroke: "#2e7d32", sym: "✔" },
@@ -258,44 +257,46 @@ export function renderSvg(bp: Blueprint): string {
     }
     const cls = e.lean ? "edge lean" : "edge cited";
     const title = `${e.from} → ${e.to}: ${e.lean ? "used by the Lean proof" : "cited in the text"}${e.statement ? " (in the statement)" : ""}`;
-    return `<path class="${cls}" d="${d}" marker-end="url(#arrow)" data-from="${esc(e.from)}" data-to="${esc(e.to)}"><title>${esc(title)}</title></path>`;
-  }).join("\n");
+    return html`<path class="${cls}" d="${d}" marker-end="url(#arrow)" data-from="${e.from}" data-to="${e.to}"><title>${title}</title></path>`;
+  });
   const nodes = placed.map(({ node: n, x, y }) => {
     const st = STYLE[n.status];
     const lines = wrap(n.short, 30);
-    const text = lines.map((l, i) => `<text x="${x + 30}" y="${y + 22 + i * 15}" class="nlabel">${esc(l)}</text>`).join("");
-    const sub = `<text x="${x + 30}" y="${y + NODE_H - 9}" class="nsub">${esc(SHORT_STATUS[n.status])}${n.proofDeferred ? " · proof later" : ""}</text>`;
-    return `<g class="node" tabindex="0" role="button" data-id="${esc(n.id)}" data-line="${n.line}">
-<title>${esc(n.name)} (line ${n.line}${n.proofDeferred ? `, proof at line ${n.proofLine}` : ""})&#10;${esc(n.detail)}</title>
-<rect x="${x}" y="${y}" width="${NODE_W}" height="${NODE_H}" rx="${n.role === "definition" ? 2 : 9}" fill="${st.fill}" stroke="${st.stroke}" stroke-width="${n.status === "fully_certified" ? 2.5 : 1.5}"${st.dash ? ` stroke-dasharray="${st.dash}"` : ""}/>
+    const text = lines.map((l, i) => html`<text x="${x + 30}" y="${y + 22 + i * 15}" class="nlabel">${l}</text>`);
+    const sub = html`<text x="${x + 30}" y="${y + NODE_H - 9}" class="nsub">${SHORT_STATUS[n.status]}${n.proofDeferred ? " · proof later" : ""}</text>`;
+    const titleText = `${n.name} (line ${n.line}${n.proofDeferred ? `, proof at line ${n.proofLine}` : ""})\n${n.detail}`;
+    return html`<g class="node" tabindex="0" role="button" data-id="${n.id}" data-line="${n.line}">
+<title>${titleText}</title>
+<rect x="${x}" y="${y}" width="${NODE_W}" height="${NODE_H}" rx="${n.role === "definition" ? 2 : 9}" fill="${st.fill}" stroke="${st.stroke}" stroke-width="${n.status === "fully_certified" ? 2.5 : 1.5}"${st.dash ? html` stroke-dasharray="${st.dash}"` : ""}/>
 <text x="${x + 10}" y="${y + 23}" class="nsym" fill="${st.stroke}">${st.sym}</text>${text}${sub}</g>`;
-  }).join("\n");
-  return `<svg id="graph" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${Math.max(width, 300)} ${Math.max(height, 120)}" width="${Math.max(width, 300)}" height="${Math.max(height, 120)}" role="img" aria-label="Dependency graph of the results in ${esc(bp.file)}">
+  });
+  return html`<svg id="graph" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${Math.max(width, 300)} ${Math.max(height, 120)}" width="${Math.max(width, 300)}" height="${Math.max(height, 120)}" role="img" aria-label="Dependency graph of the results in ${bp.file}">
 <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#888"/></marker></defs>
-${edges}
-${nodes}
-</svg>`;
+${joinHtml(edges, "\n")}
+${joinHtml(nodes, "\n")}
+</svg>`.value;
 }
 
 export function renderBlueprintHtml(bp: Blueprint, opts: { interactive: boolean; cspSource?: string; nonce?: string }): string {
   const order: NodeStatus[] = ["fully_certified", "certified", "stale", "problem", "false", "failed", "disputed", "unchecked"];
   const results = bp.nodes.filter((n) => n.role === "result");
-  const summary = order.filter((s) => bp.counts[s]).map((s) => `<span class="pill" style="border-color:${STYLE[s].stroke};background:${STYLE[s].fill}">${STYLE[s].sym} ${bp.counts[s]} ${esc(statusText(s))}</span>`).join(" ");
-  const legend = order.concat(["definition"]).map((s) => `<span class="lg"><svg width="26" height="16"><rect x="1" y="1" width="24" height="14" rx="4" fill="${STYLE[s].fill}" stroke="${STYLE[s].stroke}"${STYLE[s].dash ? ` stroke-dasharray="${STYLE[s].dash}"` : ""}/></svg>${STYLE[s].sym} ${esc(statusText(s))}</span>`).join("")
-    + `<span class="lg"><svg width="34" height="10"><line x1="0" y1="5" x2="34" y2="5" class="edge lean"/></svg>used by the Lean proof</span>`
-    + `<span class="lg"><svg width="34" height="10"><line x1="0" y1="5" x2="34" y2="5" class="edge cited"/></svg>cited in the text only</span>`;
-  const rows = results.sort((a, b) => a.line - b.line).map((n) => {
+  const summary = joinHtml(
+    order.filter((s) => bp.counts[s]).map((s) => html`<span class="pill" style="border-color:${STYLE[s].stroke};background:${STYLE[s].fill}">${STYLE[s].sym} ${bp.counts[s]} ${statusText(s)}</span>`),
+    " ",
+  );
+  const legend = html`${order.concat(["definition"]).map((s) => html`<span class="lg"><svg width="26" height="16"><rect x="1" y="1" width="24" height="14" rx="4" fill="${STYLE[s].fill}" stroke="${STYLE[s].stroke}"${STYLE[s].dash ? html` stroke-dasharray="${STYLE[s].dash}"` : ""}/></svg>${STYLE[s].sym} ${statusText(s)}</span>`)}<span class="lg"><svg width="34" height="10"><line x1="0" y1="5" x2="34" y2="5" class="edge lean"/></svg>used by the Lean proof</span><span class="lg"><svg width="34" height="10"><line x1="0" y1="5" x2="34" y2="5" class="edge cited"/></svg>cited in the text only</span>`;
+  const rows = joinHtml(results.sort((a, b) => a.line - b.line).map((n) => {
     const st = STYLE[n.status];
     const btn = opts.interactive && n.status !== "fully_certified" && n.status !== "certified"
-      ? `<button data-check="${n.line}">${n.status === "unchecked" ? "Check" : "Re-check"}</button>` : "";
+      ? html`<button data-check="${n.line}">${n.status === "unchecked" ? "Check" : "Re-check"}</button>` : "";
     const need = opts.interactive && n.status === "certified" && n.missing.length
-      ? `<button data-checkfor="${esc(n.id)}">Check what it assumes</button>` : "";
-    return `<tr><td><span class="sym" style="color:${st.stroke}">${st.sym}</span></td><td><a href="#" data-goto="${n.line}">${esc(n.name)}</a></td><td>${n.line}${n.proofDeferred ? ` (proof ${n.proofLine})` : ""}</td><td>${esc(n.detail)}</td><td>${btn}${need}</td></tr>`;
-  }).join("\n");
+      ? html`<button data-checkfor="${n.id}">Check what it assumes</button>` : "";
+    return html`<tr><td><span class="sym" style="color:${st.stroke}">${st.sym}</span></td><td><a href="#" data-goto="${n.line}">${n.name}</a></td><td>${n.line}${n.proofDeferred ? ` (proof ${n.proofLine})` : ""}</td><td>${n.detail}</td><td>${btn}${need}</td></tr>`;
+  }), "\n");
   const csp = opts.cspSource
-    ? `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${opts.cspSource} 'unsafe-inline'; script-src 'nonce-${opts.nonce}';">` : "";
+    ? html`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${opts.cspSource} 'unsafe-inline'; script-src 'nonce-${opts.nonce ?? ""}';">` : "";
   const unchecked = bp.counts.unchecked + bp.counts.stale;
-  return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">${csp}<title>Leanify blueprint: ${esc(bp.file)}</title>
+  return html`<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">${csp}<title>Leanify blueprint: ${bp.file}</title>
 <style>
 body { font-family: var(--vscode-font-family, system-ui, sans-serif); color: var(--vscode-foreground, #222); background: var(--vscode-editor-background, #fff); margin: 0; padding: 12px 16px; }
 h1 { font-size: 1.15em; margin: 0 0 6px; } .muted { opacity: .75; font-size: .9em; }
@@ -313,16 +314,16 @@ button { font: inherit; padding: 2px 10px; margin-right: 4px; color: var(--vscod
 button.secondary { color: var(--vscode-button-secondaryForeground, #222); background: var(--vscode-button-secondaryBackground, #ddd); }
 .toolbar { margin: 6px 0; }
 </style></head><body>
-<h1>Blueprint: ${esc(bp.file)}</h1>
-<div>${summary || '<span class="muted">No theorem-like environments found.</span>'}</div>
+<h1>Blueprint: ${bp.file}</h1>
+<div>${summary.value ? summary : html`<span class="muted">No theorem-like environments found.</span>`}</div>
 <div class="muted">An arrow A → B means B depends on A. A result is <b>fully certified</b> when Lean certified it and everything its Lean proof assumed is fully certified too. Nothing here is run until you ask.</div>
-${opts.interactive ? `<div class="toolbar">${unchecked ? `<button id="checkAll">Check ${unchecked} unchecked / out-of-date result${unchecked > 1 ? "s" : ""}</button>` : ""}<button class="secondary" id="export">Export HTML</button><button class="secondary" id="refresh">Refresh</button></div>` : ""}
+${opts.interactive ? html`<div class="toolbar">${unchecked ? html`<button id="checkAll">Check ${unchecked} unchecked / out-of-date result${unchecked > 1 ? "s" : ""}</button>` : ""}<button class="secondary" id="export">Export HTML</button><button class="secondary" id="refresh">Refresh</button></div>` : ""}
 <div class="legend">${legend}</div>
-<div id="wrap">${renderSvg(bp)}</div>
+<div id="wrap">${raw(renderSvg(bp))}</div>
 <table><thead><tr><th></th><th>Result</th><th>Line</th><th>Status</th><th></th></tr></thead><tbody>${rows}</tbody></table>
-<script${opts.nonce ? ` nonce="${opts.nonce}"` : ""}>
+<script${opts.nonce ? html` nonce="${opts.nonce}"` : ""}>
 (function () {
-  const vscode = ${opts.interactive ? "acquireVsCodeApi()" : "null"};
+  const vscode = ${raw(opts.interactive ? "acquireVsCodeApi()" : "null")};
   const post = (m) => vscode && vscode.postMessage(m);
   const svg = document.getElementById("graph");
   const edges = [...svg.querySelectorAll("path.edge")];
@@ -358,7 +359,7 @@ ${opts.interactive ? `<div class="toolbar">${unchecked ? `<button id="checkAll">
   on("export", () => post({ type: "export" }));
   on("refresh", () => post({ type: "refresh" }));
 })();
-</script></body></html>`;
+</script></body></html>`.value;
 }
 
 /** Graphviz DOT, for people who want to lay the graph out themselves. */

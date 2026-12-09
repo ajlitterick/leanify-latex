@@ -2,9 +2,7 @@ import * as vscode from "vscode";
 import * as crypto from "crypto";
 import { LeanifyResult } from "../agent/types";
 import { verdictLabel } from "../pipeline";
-
-const esc = (s: string | undefined) =>
-  (s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+import { html, joinHtml, raw, SafeHtml } from "../util/html";
 
 const COLORS: Record<string, string> = {
   certified: "#2e7d32", refuted: "#c62828", step_failed: "#ef6c00", statement_only: "#f9a825",
@@ -21,7 +19,7 @@ export function showResult(r: LeanifyResult, texStatement: string, opts: { dispu
       { enableScripts: true, retainContextWhenHidden: true });
     panel.onDidDispose(() => (panel = undefined));
     panel.webview.onDidReceiveMessage(async (m) => {
-      if (!current) return;
+      if (!current || !m || typeof m !== "object") return;
       const code = m.which === "explore" ? current.exploreCode ?? "" : current.leanCode;
       if (m.cmd === "open") {
         const doc = await vscode.workspace.openTextDocument({ language: "lean4", content: code });
@@ -53,30 +51,31 @@ export function renderResultHtml(
 ): string {
   const { disputed, cspSource, nonce } = opts;
   const color = COLORS[r.verdict] ?? "#555";
-  const goto = (line: unknown) => {
+  const goto = (line: unknown): SafeHtml => {
     const n = typeof line === "number" && Number.isFinite(line) ? Math.trunc(line) : undefined;
-    return n !== undefined ? `<a href="#" data-cmd="goto" data-line="${n}">line ${n}</a>` : "";
+    return n !== undefined ? html`<a href="#" data-cmd="goto" data-line="${n}">line ${n}</a>` : raw("");
   };
-  const sec = (title: string, body: string) => (body.trim() ? `<h3>${title}</h3>${body}` : "");
-  const list = (items: string[]) => (items.length ? `<ul>${items.map((i) => `<li>${i}</li>`).join("")}</ul>` : "");
+  const sec = (title: string, body: SafeHtml): SafeHtml => (body.value.trim() ? html`<h3>${title}</h3>${body}` : raw(""));
+  const list = (items: SafeHtml[]): SafeHtml => (items.length ? html`<ul>${items.map((i) => html`<li>${i}</li>`)}</ul>` : raw(""));
 
   const problem = r.firstProblem
-    ? `<div class="problem"><b>${esc(r.firstProblem.kind.replace(/_/g, " "))}</b>${r.firstProblem.tex_line !== undefined ? ` at ${goto(r.firstProblem.tex_line)}` : ""}: ${esc(r.firstProblem.explanation)}</div>` : "";
-  const ctx = list(r.contextUsed.map((c) => `<b>${esc(c.texRef ?? c.axiom)}</b> as <code>${esc(c.axiom)}</code>` +
-    (c.leanStatement ? `<pre>${esc(c.leanStatement)}</pre>` : "")));
+    ? html`<div class="problem"><b>${r.firstProblem.kind.replace(/_/g, " ")}</b>${r.firstProblem.tex_line !== undefined ? html` at ${goto(r.firstProblem.tex_line)}` : ""}: ${r.firstProblem.explanation}</div>`
+    : raw("");
+  const ctx = list(r.contextUsed.map((c) => html`<b>${c.texRef ?? c.axiom}</b> as <code>${c.axiom}</code>${c.leanStatement ? html`<pre>${c.leanStatement}</pre>` : ""}`));
   const hyps = list(r.hypotheses.map((h) => {
     const red = r.unusedHypotheses.includes(h.lean_name);
     const sus = !red && r.suspectedUnused.includes(h.lean_name);
-    const link = h.tex_line !== undefined ? goto(h.tex_line) : "";
-    return `<code>${esc(h.lean_name)}</code>: ${esc(h.tex)}${link ? ` (${link})` : ""}` +
-      (red ? ` <span class="tag warn">redundant: verified in Lean</span>` : sus ? ` <span class="tag">possibly unused (unconfirmed)</span>` : "");
+    const link = h.tex_line !== undefined ? goto(h.tex_line) : raw("");
+    return html`<code>${h.lean_name}</code>: ${h.tex}${link.value ? html` (${link})` : ""}${red ? html` <span class="tag warn">redundant: verified in Lean</span>` : sus ? html` <span class="tag">possibly unused (unconfirmed)</span>` : ""}`;
   }));
   const extraUnused = r.unusedHypotheses.filter((u) => !r.hypotheses.some((h) => h.lean_name === u));
   const strong = list(r.strengthenings.map((s) =>
-    `<span class="tag ${s.verified ? "ok" : ""}">${s.verified ? "verified" : "untested"}</span> ${esc(s.description)}` +
-    (s.lean_name ? ` <code>${esc(s.lean_name)}</code>` : "")));
+    html`<span class="tag ${s.verified ? "ok" : ""}">${s.verified ? "verified" : "untested"}</span> ${s.description}${s.lean_name ? html` <code>${s.lean_name}</code>` : ""}`));
 
-  return `<!DOCTYPE html><html><head><meta charset="utf-8">
+  const costPart = r.costUsd !== undefined ? ` · ${r.costIsEstimate ? "~" : ""}$${r.costUsd.toFixed(2)}` : "";
+  const tokPart = r.tokens ? ` · ${r.tokens.input + (r.tokens.cacheRead ?? 0) + (r.tokens.cacheWrite ?? 0)} in / ${r.tokens.output} out tokens` : "";
+
+  return html`<!DOCTYPE html><html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';">
 <style>
 body { font-family: var(--vscode-font-family); color: var(--vscode-foreground); padding: 0 1em 2em; line-height: 1.45; }
@@ -95,35 +94,35 @@ button:hover { background: var(--vscode-button-hoverBackground); }
 button.secondary:hover { background: var(--vscode-button-secondaryHoverBackground); }
 .disputed { border-left: 4px solid #6a4fa3; padding: .4em .8em; margin-top: .8em; background: var(--vscode-textBlockQuote-background); }
 </style></head><body>
-<div class="verdict">${esc(r.env.displayName)}: ${esc(verdictLabel(r))}${r.fromCache ? ' <span class="cached">(cached)</span>' : ""}</div>
-${disputed !== undefined ? `<div class="disputed">⚑ You dispute this verdict${disputed ? `: ${esc(disputed)}` : ""}. It is not counted as certified. Delete the <code>% leanify-disputed:</code> line to withdraw the dispute.</div>` : ""}
-<p>${esc(r.summary)}</p>
+<div class="verdict">${r.env.displayName}: ${verdictLabel(r)}${r.fromCache ? html` <span class="cached">(cached)</span>` : ""}</div>
+${disputed !== undefined ? html`<div class="disputed">⚑ You dispute this verdict${disputed ? `: ${disputed}` : ""}. It is not counted as certified. Delete the <code>% leanify-disputed:</code> line to withdraw the dispute.</div>` : ""}
+<p>${r.summary}</p>
 ${problem}
 <div class="feedback">
   <button data-cmd="correct" title="Explain the mistake (e.g. what your notation means). It is saved as a % leanify: comment above the result, and the result is checked again.">This is wrong…</button>
-  ${disputed === undefined ? `<button class="secondary" data-cmd="dispute" title="Record that you believe this verdict is wrong, without checking again. Shown as 'disputed' (never as certified).">Dispute…</button>` : ""}
+  ${disputed === undefined ? html`<button class="secondary" data-cmd="dispute" title="Record that you believe this verdict is wrong, without checking again. Shown as 'disputed' (never as certified).">Dispute…</button>` : ""}
 </div>
-${r.authorNotes?.length ? `<details><summary>Your notes sent with this check (${r.authorNotes.length})</summary>${list(r.authorNotes.map((n) => `${goto(n.line)}: ${esc(n.text)}`))}</details>` : ""}
-${r.issues.length ? `<details ${r.verdict === "rejected" ? "open" : ""}><summary>Independent verification notes (${r.issues.length})</summary>${list(r.issues.map(esc))}</details>` : ""}
+${r.authorNotes?.length ? html`<details><summary>Your notes sent with this check (${r.authorNotes.length})</summary>${list(r.authorNotes.map((n) => html`${goto(n.line)}: ${n.text}`))}</details>` : ""}
+${r.issues.length ? html`<details${raw(r.verdict === "rejected" ? " open" : "")}><summary>Independent verification notes (${r.issues.length})</summary>${list(r.issues.map((i) => html`${i}`))}</details>` : ""}
 <h3>Is the formal statement faithful?</h3>
 <div class="side">
-  <div><h4>Your statement</h4><pre>${esc(texStatement)}</pre></div>
-  <div><h4>Lean statement, read back</h4><pre>${esc(r.backTranslation)}</pre></div>
+  <div><h4>Your statement</h4><pre>${texStatement}</pre></div>
+  <div><h4>Lean statement, read back</h4><pre>${r.backTranslation}</pre></div>
 </div>
-<pre>${esc(r.leanStatement)}</pre>
-${r.leanDefinitions ? `<details open><summary>Definitions used by the Lean statement (part of its meaning)</summary><pre>${esc(r.leanDefinitions)}</pre></details>` : ""}
-${r.formalisationNotes ? `<p><b>Formalisation choices:</b> ${esc(r.formalisationNotes)}</p>` : ""}
+<pre>${r.leanStatement}</pre>
+${r.leanDefinitions ? html`<details open><summary>Definitions used by the Lean statement (part of its meaning)</summary><pre>${r.leanDefinitions}</pre></details>` : ""}
+${r.formalisationNotes ? html`<p><b>Formalisation choices:</b> ${r.formalisationNotes}</p>` : ""}
 ${sec("Relies on earlier results (stated as axioms: check that these statements are faithful too)", ctx)}
 ${sec("Hypotheses", hyps)}
-${extraUnused.length ? `<p>Also redundant: ${extraUnused.map((u) => `<code>${esc(u)}</code>`).join(", ")}</p>` : ""}
+${extraUnused.length ? html`<p>Also redundant: ${joinHtml(extraUnused.map((u) => html`<code>${u}</code>`), ", ")}</p>` : ""}
 ${sec("Stronger versions", strong)}
 <h3>Lean file</h3>
 <button data-cmd="open">Open in editor</button><button data-cmd="copy">Copy</button>
-${r.exploreCode ? `<button data-cmd="open" data-which="explore">Open strengthenings file</button>` : ""}
+${r.exploreCode ? html`<button data-cmd="open" data-which="explore">Open strengthenings file</button>` : ""}
 <button data-cmd="jobdir">Show job folder</button>
-<pre>${esc(r.leanCode)}</pre>
-<p class="meta">${esc(r.leanVersion.replace(/\n/g, " | "))}<br>${esc(r.agent ?? "")} · ${esc(r.runner)} · ${r.seconds}s${r.costUsd !== undefined ? ` · ${r.costIsEstimate ? "~" : ""}$${r.costUsd.toFixed(2)}` : ""}${r.tokens ? ` · ${r.tokens.input + (r.tokens.cacheRead ?? 0) + (r.tokens.cacheWrite ?? 0)} in / ${r.tokens.output} out tokens` : ""} · ${esc(r.timestamp)}<br>
-Axioms of leanify_main: ${esc(r.axioms.join(", ") || "none")}</p>
+<pre>${r.leanCode}</pre>
+<p class="meta">${r.leanVersion.replace(/\n/g, " | ")}<br>${r.agent ?? ""} · ${r.runner} · ${r.seconds}s${costPart}${tokPart} · ${r.timestamp}<br>
+Axioms of leanify_main: ${r.axioms.join(", ") || "none"}</p>
 <script nonce="${nonce}">
 (function () {
   const vscode = acquireVsCodeApi();
@@ -138,5 +137,5 @@ Axioms of leanify_main: ${esc(r.axioms.join(", ") || "none")}</p>
   });
 })();
 </script>
-</body></html>`;
+</body></html>`.value;
 }
