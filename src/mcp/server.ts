@@ -7,6 +7,7 @@ import * as readline from "readline";
 import { makeRunner } from "../lean/runner";
 import { JobFile } from "../agent/types";
 import { ToolHost, TOOL_SPECS } from "../agent/toolHost";
+import pkg from "../../package.json";
 
 const jobDir = process.env.LEANIFY_JOB ?? process.argv[2];
 if (!jobDir) { process.stderr.write("leanify-mcp: LEANIFY_JOB not set\n"); process.exit(2); }
@@ -26,7 +27,7 @@ async function handle(req: any) {
       return send({ jsonrpc: "2.0", id, result: {
         protocolVersion: params?.protocolVersion ?? "2024-11-05",
         capabilities: { tools: {} },
-        serverInfo: { name: "leanify", version: "0.4.0" },
+        serverInfo: { name: "leanify", version: pkg.version },
       } });
     case "ping":
       return send({ jsonrpc: "2.0", id, result: {} });

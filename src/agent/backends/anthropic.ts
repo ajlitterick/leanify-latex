@@ -27,17 +27,18 @@ export async function runAnthropic(cfg: AnthropicConfig, apiKey: string | undefi
     input_schema: t.inputSchema as Anthropic.Beta.BetaTool.InputSchema,
     ...(official ? { eager_input_streaming: true } : {}),
   }));
-  // Haiku 4.5 and older models predate adaptive thinking; everything current accepts it.
-  const adaptive = !/claude-(3|haiku-4|sonnet-4-[05]|sonnet-4-2025|opus-4-[015]|opus-4-2025)/.test(cfg.model);
+  // Haiku 4.5 and older models predate adaptive thinking; unknown newer models try adaptive first
+  // and fall back automatically if the API rejects thinking/output_config on turn 1.
+  let useAdaptive = !/claude-(3|haiku-4|sonnet-4-[05]|sonnet-4-2025|opus-4-[015]|opus-4-2025)/.test(cfg.model);
 
   const messages: Anthropic.Beta.BetaMessageParam[] = [{ role: "user", content: o.task }];
   const tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
   const ctl = runController(o.signal, o.timeoutMinutes, o.log);
   let turns = 0, nudges = 0, transientRetries = 0;
   let finalText = "";
-  const result = (ok: boolean, error?: string): AgentRun => {
+  const result = (ok: boolean, error?: string, extra?: Partial<AgentRun>): AgentRun => {
     const costUsd = estimateAnthropicCost(cfg.model, tokens);
-    return { ok, error, finalText, turns, tokens, costUsd, costIsEstimate: costUsd !== undefined };
+    return { ok, error, finalText, turns, tokens, costUsd, costIsEstimate: costUsd !== undefined, ...extra };
   };
 
   o.log(`Anthropic API: ${cfg.model}, effort ${cfg.effort}${official && cfg.refusalFallback ? ", refusal fallback on" : ""}`);
@@ -51,7 +52,7 @@ export async function runAnthropic(cfg: AnthropicConfig, apiKey: string | undefi
         system: o.systemPrompt,
         tools,
         messages,
-        ...(adaptive ? { thinking: { type: "adaptive" } as const, output_config: { effort: cfg.effort } } : {}),
+        ...(useAdaptive ? { thinking: { type: "adaptive" } as const, output_config: { effort: cfg.effort } } : {}),
         cache_control: { type: "ephemeral" }, // caches the growing conversation prefix turn to turn
         ...(official && cfg.refusalFallback ? { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" as const } : {}),
       }, { signal: ctl.signal });
@@ -61,6 +62,13 @@ export async function runAnthropic(cfg: AnthropicConfig, apiKey: string | undefi
         message = await stream.finalMessage();
         transientRetries = 0;
       } catch (err) {
+        if (!ctl.signal.aborted && useAdaptive && err instanceof Anthropic.BadRequestError &&
+          /thinking|effort|output_config/i.test(err.message)) {
+          useAdaptive = false;
+          o.log(`model ${cfg.model} rejected adaptive thinking/effort; retrying without it`);
+          turns--;
+          continue;
+        }
         // Typed API errors (auth, rate limit after SDK retries, bad request) are real failures.
         // Anything else is an unparseable eager-streamed tool input or a dropped connection:
         // re-issue the same turn a couple of times.
@@ -113,7 +121,7 @@ export async function runAnthropic(cfg: AnthropicConfig, apiKey: string | undefi
     if (ctl.timedOut) return result(false, "time limit reached");
     if (ctl.signal.aborted) return result(false, "cancelled");
     if (err instanceof Anthropic.AuthenticationError)
-      return result(false, "Anthropic authentication failed: set an API key (\"Leanify: Choose model provider\" or ANTHROPIC_API_KEY), or run `ant auth login`.");
+      return result(false, "Anthropic authentication failed: set an API key (\"Leanify: Choose model provider\" or ANTHROPIC_API_KEY), or run `ant auth login`.", { authFailed: true });
     if (err instanceof Anthropic.NotFoundError) return result(false, `model not found: ${cfg.model}`);
     if (err instanceof Anthropic.RateLimitError) return result(false, "rate limited by the Anthropic API; try again later");
     if (err instanceof Anthropic.APIError) return result(false, `Anthropic API error ${err.status}: ${err.message}`);

@@ -1,10 +1,11 @@
 // Run the Claude Code CLI headless, with no built-in tools and only the leanify MCP server.
 
-import { spawn, spawnSync, ChildProcess } from "child_process";
+import { spawn, ChildProcess } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
 import { ClaudeCodeConfig } from "../../config";
-import { AgentRun } from "./common";
+import { killTree } from "../../util/proc";
+import { AgentRun, short } from "./common";
 
 export interface ClaudeCodeOptions {
   cfg: ClaudeCodeConfig;
@@ -18,14 +19,6 @@ export interface ClaudeCodeOptions {
   log: (line: string) => void;
   signal?: AbortSignal;
 }
-
-function killTree(child: ChildProcess) {
-  if (child.pid === undefined || child.exitCode !== null) return;
-  if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true });
-  else try { process.kill(-child.pid, "SIGTERM"); } catch { child.kill("SIGTERM"); }
-}
-
-const short = (s: string, n = 160) => { const t = s.replace(/\s+/g, " ").trim(); return t.length > n ? t.slice(0, n) + "..." : t; };
 
 export function runClaudeCode(o: ClaudeCodeOptions): Promise<AgentRun> {
   const mcpConfig = {
@@ -78,7 +71,7 @@ export function runClaudeCode(o: ClaudeCodeOptions): Promise<AgentRun> {
     const onLine = (line: string) => {
       transcript.write(line + "\n");
       let ev: any;
-      try { ev = JSON.parse(line); } catch { o.log(short(line)); return; }
+      try { ev = JSON.parse(line); } catch { o.log(short(line, 160)); return; }
       if (ev.type === "system" && ev.subtype === "init") {
         const st = (ev.mcp_servers ?? []).map((s: any) => `${s.name}:${s.status}`).join(", ");
         o.log(`Claude started (model ${ev.model ?? "?"}; MCP ${st || "none"})`);

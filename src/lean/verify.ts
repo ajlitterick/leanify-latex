@@ -321,19 +321,35 @@ export async function verifyCode(
 const OPEN = "([{⦃";   // ( [ { ⦃
 const CLOSE = ")]}⦄";
 
-/** Locate the signature of `theorem leanify_main` (just after the name, up to the top-level `:=`). */
-function mainSignatureSpan(code: string): { start: number; end: number } | undefined {
+/**
+ * Locate the header of `keyword name ...` (up to top-level `:=`, or for `axiom` up to the next
+ * unindented/blank line). Returns `declStart` (start of `keyword`), `afterName` (right after `name`),
+ * and `end` (before `:=` or end of axiom statement).
+ */
+export function declHeaderSpan(
+  code: string, name: string, keyword = "theorem",
+): { declStart: number; afterName: number; end: number } | undefined {
   const clean = stripLeanComments(code);
-  const m = new RegExp(`\\btheorem\\s+${MAIN}\\b`).exec(clean);
+  const escName = name.replace(/[.']/g, (c) => "\\" + c);
+  const m = new RegExp(`\\b${keyword}\\s+${escName}(?![\\w'.])`).exec(clean);
   if (!m) return undefined;
   let depth = 0;
-  for (let i = m.index + m[0].length; i < clean.length - 1; i++) {
+  for (let i = m.index + m[0].length; i < clean.length; i++) {
     const c = clean[i];
     if (OPEN.includes(c)) depth++;
     else if (CLOSE.includes(c)) depth--;
-    else if (depth === 0 && c === ":" && clean[i + 1] === "=") return { start: m.index + m[0].length, end: i };
+    else if (depth === 0 && c === ":" && clean[i + 1] === "=")
+      return { declStart: m.index, afterName: m.index + m[0].length, end: i };
+    else if (keyword === "axiom" && c === "\n" && depth === 0 && !/^[ \t]+\S/.test(clean.slice(i + 1, i + 200)))
+      return { declStart: m.index, afterName: m.index + m[0].length, end: i };
   }
-  return undefined;
+  return keyword === "axiom" ? { declStart: m.index, afterName: m.index + m[0].length, end: clean.length } : undefined;
+}
+
+/** Locate the signature of `theorem leanify_main` (just after the name, up to the top-level `:=`). */
+function mainSignatureSpan(code: string): { start: number; end: number } | undefined {
+  const s = declHeaderSpan(code, MAIN, "theorem");
+  return s ? { start: s.afterName, end: s.end } : undefined;
 }
 
 const BINDER_IDENT = /^[A-Za-z_\u00C0-\uFFFF][A-Za-z0-9_'\u00C0-\uFFFF]*$/;

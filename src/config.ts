@@ -178,16 +178,21 @@ export function secretsFromEnv(c: LeanifyConfig, env: NodeJS.ProcessEnv = proces
   };
 }
 
+export interface ConfigProblem {
+  area: "runner" | "provider";
+  message: string;
+}
+
 /** A configuration problem that should stop a check before it starts, or undefined. */
-export function configProblem(c: LeanifyConfig, s: Secrets): string | undefined {
-  if (!c.runner.projectPath) return "Set `leanify.runner.projectPath` to a Lean project that depends on Mathlib.";
-  if (c.runner.mode === "ssh" && !c.runner.host) return "Set `leanify.runner.host` for ssh mode.";
+export function configProblem(c: LeanifyConfig, s: Secrets): ConfigProblem | undefined {
+  if (!c.runner.projectPath) return { area: "runner", message: "Set `leanify.runner.projectPath` to a Lean project that depends on Mathlib." };
+  if (c.runner.mode === "ssh" && !c.runner.host) return { area: "runner", message: "Set `leanify.runner.host` for ssh mode." };
   if (c.agent.provider === "openai") {
     const preset = OPENAI_PRESETS[c.openai.preset];
-    if (!preset) return `Unknown leanify.openai.preset "${c.openai.preset}".`;
-    if (!c.openai.model) return "Set `leanify.openai.model` (the model name your provider uses).";
-    if (!(c.openai.baseUrl || preset.baseUrl)) return "Set `leanify.openai.baseUrl` for a custom OpenAI-compatible server.";
-    if (preset.needsKey && !s.openaiApiKey) return `No API key for ${preset.label}. Run "Leanify: Choose model provider" (or set ${preset.keyEnv}).`;
+    if (!preset) return { area: "provider", message: `Unknown leanify.openai.preset "${c.openai.preset}".` };
+    if (!c.openai.model) return { area: "provider", message: "Set `leanify.openai.model` (the model name your provider uses)." };
+    if (!(c.openai.baseUrl || preset.baseUrl)) return { area: "provider", message: "Set `leanify.openai.baseUrl` for a custom OpenAI-compatible server." };
+    if (preset.needsKey && !s.openaiApiKey) return { area: "provider", message: `No API key for ${preset.label}. Run "Leanify: Choose model provider" (or set ${preset.keyEnv}).` };
   }
   return undefined;
 }

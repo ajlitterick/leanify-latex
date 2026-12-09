@@ -4,6 +4,7 @@ export interface AgentRun {
   ok: boolean;
   finalText: string;
   error?: string;
+  authFailed?: boolean;
   turns?: number;
   costUsd?: number;          // exact (Claude Code CLI) or estimated (API, known models)
   costIsEstimate?: boolean;

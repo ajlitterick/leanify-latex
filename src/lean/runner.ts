@@ -1,10 +1,12 @@
 // Compile a Lean file inside a Lean+Mathlib project, locally or on a remote machine over ssh.
 
-import { spawn, spawnSync, ChildProcess } from "child_process";
+import { spawn, ChildProcess } from "child_process";
+import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import { RunnerConfig } from "../config";
 import { LeanDiagnostic, parseLeanOutput } from "./diagnostics";
+import { killTree } from "../util/proc";
 
 export interface CheckResult {
   exitCode: number;          // lean's exit status; 124 = timeout; 255 = ssh failure; -1 = spawn failure
@@ -41,20 +43,17 @@ export function makeRunner(cfg: RunnerConfig): LeanRunner {
   return cfg.mode === "ssh" ? new SshRunner(cfg) : new LocalRunner(cfg);
 }
 
+/** Compile a minimal Mathlib snippet with a unique module name to verify the runner works. */
+export function smokeTest(runner: LeanRunner, signal?: AbortSignal): Promise<CheckResult> {
+  const name = `LeanifySmoke_${crypto.randomBytes(3).toString("hex")}`;
+  return runner.check("import Mathlib\n\nexample : (2 : ℕ) + 2 = 4 := by norm_num\n#check Nat.Prime\n", name, signal);
+}
+
 /** Module-safe file name: letters, digits, underscore; must start with a capital letter. */
 export function safeModuleName(name: string): string {
   let s = name.replace(/[^A-Za-z0-9_]/g, "_");
   if (!/^[A-Z]/.test(s)) s = "L" + s;
   return s.slice(0, 80);
-}
-
-function killTree(child: ChildProcess) {
-  if (child.pid === undefined || child.exitCode !== null) return;
-  if (process.platform === "win32") {
-    spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true });
-  } else {
-    try { process.kill(-child.pid, "SIGTERM"); } catch { try { child.kill("SIGTERM"); } catch { /* ignore */ } }
-  }
 }
 
 function run(cmd: string, args: string[], opts: { cwd?: string; input?: string; timeoutMs: number; signal?: AbortSignal; env?: NodeJS.ProcessEnv }):

@@ -4,7 +4,7 @@ import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import { mergeConfig, LeanifyConfig, secretsFromEnv, configProblem, describeAgent, ProviderId } from "./config";
-import { makeRunner } from "./lean/runner";
+import { makeRunner, smokeTest } from "./lean/runner";
 import { verifyCode, probeUnused, Verdict } from "./lean/verify";
 import { formatDiagnostics } from "./lean/diagnostics";
 import { runCheck, verdictLabel } from "./pipeline";
@@ -90,7 +90,7 @@ async function main() {
   if (cmd === "test-connection") {
     console.log(`runner: ${runner.describe()}`);
     console.log(await runner.versionInfo());
-    const r = await runner.check("import Mathlib\n\nexample : (2 : ℕ) + 2 = 4 := by norm_num\n#check Nat.Prime\n", `LeanifySmoke_${uniqueSuffix()}`);
+    const r = await smokeTest(runner, ac.signal);
     console.log(`smoke test: exit ${r.exitCode} in ${r.seconds.toFixed(1)}s\n${formatDiagnostics(r.diagnostics)}`);
     process.exit(r.exitCode === 0 ? 0 : 1);
   }
@@ -122,7 +122,7 @@ async function main() {
     const texFile = path.resolve(m[1]);
     const secrets = secretsFromEnv(cfg);
     const problem = configProblem(cfg, secrets);
-    if (problem) { console.error(problem); process.exit(2); }
+    if (problem) { console.error(problem.message); process.exit(2); }
     const result = await runCheck({
       texText: fs.readFileSync(texFile, "utf8"), texFile, line: +m[2], config: cfg, secrets,
       workDir: path.dirname(texFile), extensionRoot: path.resolve(__dirname, ".."), nodeExecutable: process.execPath,

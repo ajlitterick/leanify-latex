@@ -4,7 +4,7 @@ import * as os from "os";
 import * as path from "path";
 import { html, raw, joinHtml } from "../src/util/html";
 import { validateCachedResult, validateSubmission, validateVerification } from "../src/util/validate";
-import { mergeConfig } from "../src/config";
+import { configProblem, defaultConfig, mergeConfig } from "../src/config";
 import { cacheKey, lookup } from "../src/cache";
 import { parseTex } from "../src/tex/parse";
 
@@ -47,5 +47,11 @@ describe("disk JSON validation", () => {
     expect(cfg.openai.preset).toBe("openai");
     expect(cfg.openai.maxTokens).toBe(0);
     expect(cfg.explore).toBe(false);
+  });
+
+  it("reports structured configProblem areas", () => {
+    expect(configProblem(defaultConfig, {})?.area).toBe("runner");
+    const withRunner = { ...defaultConfig, runner: { ...defaultConfig.runner, projectPath: "/p" }, agent: { ...defaultConfig.agent, provider: "openai" as const } };
+    expect(configProblem(withRunner, {})?.area).toBe("provider");
   });
 });

@@ -7,33 +7,41 @@ import { configProblem, describeAgent } from "./config";
 import { parseTex, envAtLine, TexDocument, TexEnv } from "./tex/parse";
 import { dependencyOrder } from "./tex/deps";
 import { runCheck, verdictLabel } from "./pipeline";
-import { makeRunner } from "./lean/runner";
+import { makeRunner, smokeTest } from "./lean/runner";
 import { formatDiagnostics } from "./lean/diagnostics";
 import { LeanifyResult } from "./agent/types";
 import { cacheDirFor, cacheKey } from "./cache";
 import { Blueprint, BpNode, buildBlueprint, renderBlueprintHtml, statusText } from "./blueprint";
 import { showResult } from "./ui/resultView";
 import { getConfig, getSecrets, setupProvider, setupLean, clearKeys } from "./ui/setup";
+import { isAuthError, isCancelled } from "./util/errors";
 
 const TEX_SELECTOR: vscode.DocumentSelector = [
   { language: "latex" }, { language: "tex" }, { language: "doctex" }, { pattern: "**/*.tex" },
 ];
 
-let output: vscode.OutputChannel;
-let diagnostics: vscode.DiagnosticCollection;
-let statusItem: vscode.StatusBarItem;
-let deco: Record<"ok" | "partial" | "bad" | "running", vscode.TextEditorDecorationType>;
-const lensEmitter = new vscode.EventEmitter<void>();
+class ExtensionState {
+  output!: vscode.OutputChannel;
+  diagnostics!: vscode.DiagnosticCollection;
+  statusItem!: vscode.StatusBarItem;
+  deco!: Record<"ok" | "partial" | "bad" | "running", vscode.TextEditorDecorationType>;
+  readonly lensEmitter = new vscode.EventEmitter<void>();
+  /** Results that are not cached (no submission, e.g. a timeout), by cache key, for this session. */
+  readonly sessionResults = new Map<string, LeanifyResult>();
+  /** Running jobs: `${uri}#${env.id}` -> abort controller. */
+  readonly running = new Map<string, AbortController>();
+  lastResult: { r: LeanifyResult; texStatement: string } | undefined;
+  /** Bumped whenever a check finishes or the cache is cleared, to invalidate the memo below. */
+  generation = 0;
+  readonly memo = new Map<string, { version: number; gen: number; doc: TexDocument; bp: Blueprint }>();
+  readonly blueprintPanels = new Map<string, vscode.WebviewPanel>();
 
-/** Results that are not cached (no submission, e.g. a timeout), by cache key, for this session. */
-const sessionResults = new Map<string, LeanifyResult>();
-/** Running jobs: `${uri}#${env.id}` -> abort controller. */
-const running = new Map<string, AbortController>();
-let lastResult: { r: LeanifyResult; texStatement: string } | undefined;
-/** Bumped whenever a check finishes or the cache is cleared, to invalidate the memo below. */
-let generation = 0;
-const memo = new Map<string, { version: number; gen: number; doc: TexDocument; bp: Blueprint }>();
-const blueprintPanels = new Map<string, vscode.WebviewPanel>();
+  abortAll() {
+    for (const a of this.running.values()) a.abort();
+  }
+}
+
+const state = new ExtensionState();
 
 function isTex(doc: vscode.TextDocument) {
   return ["latex", "tex", "doctex"].includes(doc.languageId) || doc.fileName.toLowerCase().endsWith(".tex");
@@ -47,30 +55,30 @@ function workDirFor(doc: vscode.TextDocument): string {
 /** Parsed document + blueprint (statuses from the cache), memoised per document version. */
 function analyse(doc: vscode.TextDocument): { doc: TexDocument; bp: Blueprint } {
   const k = doc.uri.toString();
-  const m = memo.get(k);
-  if (m && m.version === doc.version && m.gen === generation) return m;
+  const m = state.memo.get(k);
+  if (m && m.version === doc.version && m.gen === state.generation) return m;
   const tex = parseTex(doc.getText());
-  const bp = buildBlueprint(tex, path.basename(doc.fileName), cacheDirFor(workDirFor(doc)), (e) => sessionResults.get(cacheKey(tex, e)));
-  const v = { version: doc.version, gen: generation, doc: tex, bp };
-  memo.set(k, v);
+  const bp = buildBlueprint(tex, path.basename(doc.fileName), cacheDirFor(workDirFor(doc)), (e) => state.sessionResults.get(cacheKey(tex, e)));
+  const v = { version: doc.version, gen: state.generation, doc: tex, bp };
+  state.memo.set(k, v);
   return v;
 }
 
 export function activate(ctx: vscode.ExtensionContext) {
-  output = vscode.window.createOutputChannel("Leanify");
-  diagnostics = vscode.languages.createDiagnosticCollection("leanify");
-  statusItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
-  statusItem.command = "leanify.showResult";
+  state.output = vscode.window.createOutputChannel("Leanify");
+  state.diagnostics = vscode.languages.createDiagnosticCollection("leanify");
+  state.statusItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
+  state.statusItem.command = "leanify.showResult";
   const icon = (f: string) => ctx.asAbsolutePath(path.join("media", f));
-  deco = {
+  state.deco = {
     ok: vscode.window.createTextEditorDecorationType({ gutterIconPath: icon("ok.svg"), gutterIconSize: "contain", overviewRulerColor: "#2e7d32", overviewRulerLane: vscode.OverviewRulerLane.Left }),
     partial: vscode.window.createTextEditorDecorationType({ gutterIconPath: icon("partial.svg"), gutterIconSize: "contain", overviewRulerColor: "#f9a825", overviewRulerLane: vscode.OverviewRulerLane.Left }),
     bad: vscode.window.createTextEditorDecorationType({ gutterIconPath: icon("bad.svg"), gutterIconSize: "contain", overviewRulerColor: "#c62828", overviewRulerLane: vscode.OverviewRulerLane.Left }),
     running: vscode.window.createTextEditorDecorationType({ gutterIconPath: icon("running.svg"), gutterIconSize: "contain" }),
   };
-  ctx.subscriptions.push(output, diagnostics, statusItem, ...Object.values(deco));
+  ctx.subscriptions.push(state.output, state.diagnostics, state.statusItem, ...Object.values(state.deco));
 
-  ctx.subscriptions.push(vscode.languages.registerCodeLensProvider(TEX_SELECTOR, { provideCodeLenses, onDidChangeCodeLenses: lensEmitter.event }));
+  ctx.subscriptions.push(vscode.languages.registerCodeLensProvider(TEX_SELECTOR, { provideCodeLenses, onDidChangeCodeLenses: state.lensEmitter.event }));
 
   ctx.subscriptions.push(
     vscode.commands.registerCommand("leanify.checkAtCursor", (uri?: vscode.Uri, line?: number) => checkAtCursor(ctx, uri, line, false)),
@@ -82,7 +90,7 @@ export function activate(ctx: vscode.ExtensionContext) {
     vscode.commands.registerCommand("leanify.chooseProvider", () => setupProvider(ctx)),
     vscode.commands.registerCommand("leanify.configureLean", () => setupLean()),
     vscode.commands.registerCommand("leanify.clearKeys", () => clearKeys(ctx)),
-    vscode.commands.registerCommand("leanify.cancel", () => { for (const a of running.values()) a.abort(); }),
+    vscode.commands.registerCommand("leanify.cancel", () => state.abortAll()),
     vscode.commands.registerCommand("leanify.showResult", (uri?: vscode.Uri, id?: string) => {
       if (uri && id) {
         const doc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri.toString());
@@ -90,7 +98,7 @@ export function activate(ctx: vscode.ExtensionContext) {
         const n = a?.bp.nodes.find((x) => x.id === id);
         if (n?.result) return showResult(n.result, n.statement, { disputed: a!.doc.envs.find((e) => e.id === id)?.disputed?.text });
       }
-      if (lastResult) showResult(lastResult.r, lastResult.texStatement);
+      if (state.lastResult) showResult(state.lastResult.r, state.lastResult.texStatement);
       else vscode.window.showInformationMessage("Leanify: no result yet.");
     }),
     vscode.commands.registerCommand("leanify.clearCache", () => {
@@ -99,8 +107,8 @@ export function activate(ctx: vscode.ExtensionContext) {
       const ed = vscode.window.activeTextEditor;
       if (ed) dirs.add(cacheDirFor(workDirFor(ed.document)));
       for (const d of dirs) if (fs.existsSync(d)) fs.rmSync(d, { recursive: true, force: true });
-      sessionResults.clear();
-      generation++;
+      state.sessionResults.clear();
+      state.generation++;
       refreshAll();
       vscode.window.showInformationMessage("Leanify: cache cleared.");
     }),
@@ -112,14 +120,14 @@ export function activate(ctx: vscode.ExtensionContext) {
     vscode.workspace.onDidChangeTextDocument((e) => { if (isTex(e.document)) refreshSoon(); }),
     vscode.workspace.onDidOpenTextDocument((d) => { if (isTex(d)) refreshSoon(); }),
     vscode.window.onDidChangeVisibleTextEditors(refreshSoon),
-    vscode.workspace.onDidCloseTextDocument((d) => { diagnostics.delete(d.uri); memo.delete(d.uri.toString()); }),
+    vscode.workspace.onDidCloseTextDocument((d) => { state.diagnostics.delete(d.uri); state.memo.delete(d.uri.toString()); }),
   );
   updateStatus();
   refreshSoon();
 }
 
 export function deactivate() {
-  for (const a of running.values()) a.abort();
+  state.abortAll();
 }
 
 function lensTitle(n: BpNode): string {
@@ -146,7 +154,7 @@ function provideCodeLenses(doc: vscode.TextDocument): vscode.CodeLens[] {
     for (const line of at) {
       const range = new vscode.Range(line - 1, 0, line - 1, 0);
       const prefix = line === e.beginLine ? "" : `${n.short}: `;
-      if (running.has(`${doc.uri}#${e.id}`)) {
+      if (state.running.has(`${doc.uri}#${e.id}`)) {
         lenses.push(new vscode.CodeLens(range, { title: `$(sync~spin) ${prefix}Checking in Lean...`, command: "leanify.cancel", tooltip: "Click to cancel" }));
         continue;
       }
@@ -166,16 +174,16 @@ function provideCodeLenses(doc: vscode.TextDocument): vscode.CodeLens[] {
 
 /** Re-anchor stored results to the current text: update diagnostics, gutter icons and open blueprints. */
 function refreshAll() {
-  lensEmitter.fire();
+  state.lensEmitter.fire();
   for (const doc of vscode.workspace.textDocuments) {
     if (!isTex(doc)) continue;
     const { doc: tex, bp } = analyse(doc);
     const byId = new Map(bp.nodes.map((n) => [n.id, n]));
     const diags: vscode.Diagnostic[] = [];
-    const icons: Record<keyof typeof deco, vscode.Range[]> = { ok: [], partial: [], bad: [], running: [] };
+    const icons: Record<keyof typeof state.deco, vscode.Range[]> = { ok: [], partial: [], bad: [], running: [] };
     for (const e of tex.envs.filter((x) => x.role === "result")) {
       const lines = [e.beginLine, ...(e.proof?.deferred ? [e.proof.beginLine] : [])].map((l) => new vscode.Range(l - 1, 0, l - 1, 0));
-      if (running.has(`${doc.uri}#${e.id}`)) { icons.running.push(...lines); continue; }
+      if (state.running.has(`${doc.uri}#${e.id}`)) { icons.running.push(...lines); continue; }
       const n = byId.get(e.id);
       const r = n?.result;
       if (!n || !r) continue;
@@ -210,10 +218,10 @@ function refreshAll() {
         diags.push(mkDiag(at(e.beginLine), `Leanify: verified stronger version: ${s.description}`, vscode.DiagnosticSeverity.Hint));
       }
     }
-    diagnostics.set(doc.uri, diags);
+    state.diagnostics.set(doc.uri, diags);
     for (const ed of vscode.window.visibleTextEditors.filter((x) => x.document === doc))
-      for (const k of Object.keys(deco) as (keyof typeof deco)[]) ed.setDecorations(deco[k], icons[k]);
-    const panel = blueprintPanels.get(doc.uri.toString());
+      for (const k of Object.keys(state.deco) as (keyof typeof state.deco)[]) ed.setDecorations(state.deco[k], icons[k]);
+    const panel = state.blueprintPanels.get(doc.uri.toString());
     if (panel) renderPanel(panel, bp);
   }
 }
@@ -225,15 +233,15 @@ function mkDiag(range: vscode.Range, msg: string, sev: vscode.DiagnosticSeverity
 }
 
 function updateStatus() {
-  if (running.size) {
-    statusItem.text = `$(sync~spin) Leanify: ${running.size} check${running.size > 1 ? "s" : ""} running`;
-    statusItem.tooltip = "Click to show the last result. Use 'Leanify: Cancel running checks' to stop.";
-    statusItem.show();
-  } else if (lastResult) {
-    statusItem.text = `${lastResult.r.verdict === "certified" ? "$(pass-filled)" : "$(warning)"} Leanify`;
-    statusItem.tooltip = `${lastResult.r.env.displayName}: ${verdictLabel(lastResult.r)}`;
-    statusItem.show();
-  } else statusItem.hide();
+  if (state.running.size) {
+    state.statusItem.text = `$(sync~spin) Leanify: ${state.running.size} check${state.running.size > 1 ? "s" : ""} running`;
+    state.statusItem.tooltip = "Click to show the last result. Use 'Leanify: Cancel running checks' to stop.";
+    state.statusItem.show();
+  } else if (state.lastResult) {
+    state.statusItem.text = `${state.lastResult.r.verdict === "certified" ? "$(pass-filled)" : "$(warning)"} Leanify`;
+    state.statusItem.tooltip = `${state.lastResult.r.env.displayName}: ${verdictLabel(state.lastResult.r)}`;
+    state.statusItem.show();
+  } else state.statusItem.hide();
 }
 
 async function ensureConfigured(ctx: vscode.ExtensionContext) {
@@ -241,8 +249,7 @@ async function ensureConfigured(ctx: vscode.ExtensionContext) {
   const secrets = await getSecrets(ctx, cfg);
   const problem = configProblem(cfg, secrets);
   if (!problem) return { cfg, secrets };
-  const lean = /runner/.test(problem);
-  const pick = await vscode.window.showErrorMessage(`Leanify: ${problem}`, lean ? "Configure Lean" : "Choose model provider", "Open settings");
+  const pick = await vscode.window.showErrorMessage(`Leanify: ${problem.message}`, problem.area === "runner" ? "Configure Lean" : "Choose model provider", "Open settings");
   if (pick === "Configure Lean") vscode.commands.executeCommand("leanify.configureLean");
   else if (pick === "Choose model provider") vscode.commands.executeCommand("leanify.chooseProvider");
   else if (pick) vscode.commands.executeCommand("workbench.action.openSettings", "leanify");
@@ -255,9 +262,10 @@ async function checkAtCursor(ctx: vscode.ExtensionContext, uri: vscode.Uri | und
   else doc = vscode.window.activeTextEditor?.document;
   if (!doc || !isTex(doc)) { vscode.window.showWarningMessage("Leanify: open a .tex file first."); return; }
   if (line === undefined) line = (vscode.window.activeTextEditor?.selection.active.line ?? 0) + 1;
-  const env = envAtLine(parseTex(doc.getText()), line);
+  const tex = analyse(doc).doc;
+  const env = envAtLine(tex, line);
   if (!env) {
-    const orphan = parseTex(doc.getText()).orphanProofs.find((p) => line! >= p.beginLine && line! <= p.endLine);
+    const orphan = tex.orphanProofs.find((p) => line! >= p.beginLine && line! <= p.endLine);
     vscode.window.showWarningMessage(orphan
       ? `Leanify: cannot tell which result this proof belongs to (${orphan.reason}).`
       : "Leanify: put the cursor inside a theorem/lemma/proposition (or its proof).");
@@ -266,7 +274,7 @@ async function checkAtCursor(ctx: vscode.ExtensionContext, uri: vscode.Uri | und
   const conf = await ensureConfigured(ctx);
   if (!conf) return;
   try {
-    const result = await runOne(ctx, doc, env, conf, { force, title: `Leanify: checking ${env.displayKind}${env.label ? ` ${env.label}` : ""}` });
+    const result = await runOne(ctx, doc, tex, env, conf, { force, title: `Leanify: checking ${env.displayKind}${env.label ? ` ${env.label}` : ""}` });
     if (result) showResult(result, env.body, { disputed: env.disputed?.text });
   } catch (e: any) {
     await reportError(e);
@@ -275,50 +283,49 @@ async function checkAtCursor(ctx: vscode.ExtensionContext, uri: vscode.Uri | und
 
 /** Run one check with progress UI; returns undefined if it was already running. Throws on error. */
 async function runOne(
-  ctx: vscode.ExtensionContext, doc: vscode.TextDocument, env: TexEnv,
+  ctx: vscode.ExtensionContext, doc: vscode.TextDocument, tex: TexDocument, env: TexEnv,
   conf: { cfg: ReturnType<typeof getConfig>; secrets: Awaited<ReturnType<typeof getSecrets>> },
   opts: { force: boolean; title: string; signal?: AbortSignal },
 ): Promise<LeanifyResult | undefined> {
   const jobKey = `${doc.uri}#${env.id}`;
-  if (running.has(jobKey)) { vscode.window.showInformationMessage("Leanify: already checking this result."); return; }
+  if (state.running.has(jobKey)) { vscode.window.showInformationMessage("Leanify: already checking this result."); return; }
   const text = doc.getText();
-  const tex = parseTex(text);
   const ac = new AbortController();
   opts.signal?.addEventListener("abort", () => ac.abort());
-  running.set(jobKey, ac);
+  state.running.set(jobKey, ac);
   updateStatus(); refreshAll();
-  output.appendLine(`\n=== ${new Date().toLocaleTimeString()} ${path.basename(doc.fileName)}:${env.beginLine} (${describeAgent(conf.cfg)})`);
-  output.show(true);
+  state.output.appendLine(`\n=== ${new Date().toLocaleTimeString()} ${path.basename(doc.fileName)}:${env.beginLine} (${describeAgent(conf.cfg)})`);
+  state.output.show(true);
   try {
     const result = await vscode.window.withProgress(
       { location: vscode.ProgressLocation.Notification, title: opts.title, cancellable: true },
       async (progress, token) => {
         token.onCancellationRequested(() => ac.abort());
         return runCheck({
-          texText: text, texFile: doc.uri.fsPath, line: env.beginLine, config: conf.cfg, secrets: conf.secrets, workDir: workDirFor(doc),
+          texText: text, texFile: doc.uri.fsPath, line: env.beginLine, doc: tex, target: env,
+          config: conf.cfg, secrets: conf.secrets, workDir: workDirFor(doc),
           extensionRoot: ctx.extensionPath, nodeExecutable: process.execPath, signal: ac.signal, useCache: !opts.force,
-          log: (s) => { output.appendLine(s); progress.report({ message: s.length > 90 ? s.slice(0, 90) + "..." : s }); },
+          log: (s) => { state.output.appendLine(s); progress.report({ message: s.length > 90 ? s.slice(0, 90) + "..." : s }); },
         });
       });
-    sessionResults.set(cacheKey(tex, env), result);
-    lastResult = { r: result, texStatement: env.body };
-    output.appendLine(`== ${verdictLabel(result)}: ${result.summary}`);
+    state.sessionResults.set(cacheKey(tex, env), result);
+    state.lastResult = { r: result, texStatement: env.body };
+    state.output.appendLine(`== ${verdictLabel(result)}: ${result.summary}`);
     return result;
   } finally {
-    running.delete(jobKey);
-    generation++;
+    state.running.delete(jobKey);
+    state.generation++;
     updateStatus(); refreshAll();
   }
 }
 
-async function reportError(e: any) {
-  const msg = String(e?.message ?? e);
-  output.appendLine(`ERROR: ${msg}`);
-  if (msg === "cancelled") return;
-  const keyish = /authenticat|api key|401|403/i.test(msg);
-  const pick = await vscode.window.showErrorMessage(`Leanify: ${msg}`, ...(keyish ? ["Choose model provider"] : []), "Show log");
+async function reportError(e: unknown) {
+  const msg = e instanceof Error ? e.message : String(e);
+  state.output.appendLine(`ERROR: ${msg}`);
+  if (isCancelled(e)) return;
+  const pick = await vscode.window.showErrorMessage(`Leanify: ${msg}`, ...(isAuthError(e) ? ["Choose model provider"] : []), "Show log");
   if (pick === "Choose model provider") vscode.commands.executeCommand("leanify.chooseProvider");
-  else if (pick === "Show log") output.show();
+  else if (pick === "Show log") state.output.show();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -394,11 +401,11 @@ async function showBlueprint(ctx: vscode.ExtensionContext, uri?: vscode.Uri) {
   const doc = uri ? await vscode.workspace.openTextDocument(uri) : vscode.window.activeTextEditor?.document;
   if (!doc || !isTex(doc)) { vscode.window.showWarningMessage("Leanify: open a .tex file first."); return; }
   const key = doc.uri.toString();
-  let panel = blueprintPanels.get(key);
+  let panel = state.blueprintPanels.get(key);
   if (panel) { panel.reveal(vscode.ViewColumn.Beside); renderPanel(panel, analyse(doc).bp); return; }
   panel = vscode.window.createWebviewPanel("leanifyBlueprint", `Blueprint: ${path.basename(doc.fileName)}`, vscode.ViewColumn.Beside, { enableScripts: true, retainContextWhenHidden: true });
-  blueprintPanels.set(key, panel);
-  panel.onDidDispose(() => blueprintPanels.delete(key));
+  state.blueprintPanels.set(key, panel);
+  panel.onDidDispose(() => state.blueprintPanels.delete(key));
   panel.webview.onDidReceiveMessage(async (m) => {
     if (!m || typeof m !== "object") return;
     const d = await vscode.workspace.openTextDocument(doc.uri);
@@ -421,7 +428,7 @@ async function showBlueprint(ctx: vscode.ExtensionContext, uri?: vscode.Uri) {
         vscode.window.showInformationMessage(`Leanify: blueprint written to ${target.fsPath}`);
       }
     } else if (m.type === "refresh") {
-      generation++;
+      state.generation++;
       refreshAll();
     }
   });
@@ -475,15 +482,17 @@ async function checkMany(ctx: vscode.ExtensionContext, doc: vscode.TextDocument,
   const counts: Record<string, number> = {};
   for (let i = 0; i < todo.length && !ac.signal.aborted; i++) {
     // re-parse each time: the user may keep editing while this runs
-    const cur = parseTex(doc.getText()).envs.find((e) => e.id === todo[i].id);
+    const curTex = analyse(doc).doc;
+    const cur = curTex.envs.find((e) => e.id === todo[i].id);
     if (!cur) continue;
     try {
-      const r = await runOne(ctx, doc, cur, conf, { force: false, signal: ac.signal, title: `Leanify (${i + 1}/${todo.length}): checking ${byId.get(cur.id)?.short ?? cur.id}` });
+      const r = await runOne(ctx, doc, curTex, cur, conf, { force: false, signal: ac.signal, title: `Leanify (${i + 1}/${todo.length}): checking ${byId.get(cur.id)?.short ?? cur.id}` });
       if (r) counts[r.verdict] = (counts[r.verdict] ?? 0) + 1;
-    } catch (e: any) {
-      if (String(e?.message ?? e) === "cancelled") { ac.abort(); break; }
-      output.appendLine(`ERROR on ${cur.id}: ${e?.message ?? e}`);
-      const pick = await vscode.window.showErrorMessage(`Leanify: ${e?.message ?? e}`, "Continue with the rest", "Stop");
+    } catch (e: unknown) {
+      if (isCancelled(e)) { ac.abort(); break; }
+      const msg = e instanceof Error ? e.message : String(e);
+      state.output.appendLine(`ERROR on ${cur.id}: ${msg}`);
+      const pick = await vscode.window.showErrorMessage(`Leanify: ${msg}`, "Continue with the rest", "Stop");
       if (pick !== "Continue with the rest") break;
     }
   }
@@ -499,18 +508,18 @@ async function testConnection() {
     return;
   }
   const runner = makeRunner(cfg.runner);
-  output.show(true);
-  output.appendLine(`\n=== Test connection: ${runner.describe()}`);
+  state.output.show(true);
+  state.output.appendLine(`\n=== Test connection: ${runner.describe()}`);
   await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: "Leanify: testing Lean..." }, async () => {
     try {
       const v = await runner.versionInfo();
-      output.appendLine(v);
-      const r = await runner.check("import Mathlib\n\nexample : (2 : ℕ) + 2 = 4 := by norm_num\n", `LeanifySmoke_${crypto.randomBytes(3).toString("hex")}`);
-      output.appendLine(`smoke test: exit ${r.exitCode} in ${r.seconds.toFixed(1)}s\n${formatDiagnostics(r.diagnostics)}${r.exitCode ? "\n" + r.output : ""}`);
+      state.output.appendLine(v);
+      const r = await smokeTest(runner);
+      state.output.appendLine(`smoke test: exit ${r.exitCode} in ${r.seconds.toFixed(1)}s\n${formatDiagnostics(r.diagnostics)}${r.exitCode ? "\n" + r.output : ""}`);
       if (r.exitCode === 0) vscode.window.showInformationMessage(`Leanify: Lean works (${v.split("\n")[0]}; ${r.seconds.toFixed(1)}s).`);
       else vscode.window.showErrorMessage("Leanify: Lean smoke test failed; see the Leanify output.");
-    } catch (e: any) {
-      output.appendLine(String(e?.message ?? e));
+    } catch (e: unknown) {
+      state.output.appendLine(e instanceof Error ? e.message : String(e));
       vscode.window.showErrorMessage("Leanify: could not reach Lean; see the Leanify output.");
     }
   });

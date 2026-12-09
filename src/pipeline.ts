@@ -4,19 +4,22 @@ import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import { LeanifyConfig, Secrets, describeAgent } from "./config";
-import { parseTex, envAtLine, envDisplayName, TexEnv } from "./tex/parse";
+import { parseTex, envAtLine, envDisplayName, TexDocument, TexEnv } from "./tex/parse";
 import { makeRunner, LeanRunner } from "./lean/runner";
-import { probeUnused, mainBinderNames, stripLeanComments, MAIN, Verdict } from "./lean/verify";
+import { declHeaderSpan, probeUnused, mainBinderNames, stripLeanComments, MAIN, Verdict } from "./lean/verify";
 import { buildTask, buildExploreTask, contextAxioms, notesFor } from "./agent/prompt";
-import { runBackend } from "./agent/backends";
+import { AgentRun, runBackend } from "./agent/backends";
 import { JobFile, LeanifyResult, Submission, Strengthening } from "./agent/types";
 import { cacheDirFor, contextHash, meaningHash, leanVerified, lookup, statementHash, store } from "./cache";
 import { validateExploreDisk, validateSubmission, validateVerification } from "./util/validate";
+import { AuthError, CancelledError } from "./util/errors";
 
 export interface PipelineOptions {
   texText: string;
   texFile: string;             // path for display / result
   line: number;                // 1-based cursor line
+  doc?: TexDocument;           // optional pre-parsed document (avoids re-parsing)
+  target?: TexEnv;             // optional pre-resolved target environment
   config: LeanifyConfig;
   secrets: Secrets;            // API keys: never written to disk
   workDir: string;             // .leanify/ lives here (jobs, cache)
@@ -43,20 +46,11 @@ export function findTarget(texText: string, line: number): TexEnv | undefined {
 
 /** `theorem leanify_main ... :=` (the declaration header), for display. */
 export function extractDecl(code: string, name: string, keyword = "theorem"): string {
+  const span = declHeaderSpan(code, name, keyword);
+  if (span) return code.slice(span.declStart, span.end).trim();
   const clean = stripLeanComments(code);
   const m = new RegExp(`\\b${keyword}\\s+${name.replace(/[.']/g, (c) => "\\" + c)}(?![\\w'.])`).exec(clean);
-  if (!m) return "";
-  let depth = 0;
-  for (let i = m.index; i < clean.length - 1; i++) {
-    const c = clean[i];
-    if ("([{⦃".includes(c)) depth++;
-    else if (")]}⦄".includes(c)) depth--;
-    else if (depth === 0 && c === ":" && clean[i + 1] === "=") return code.slice(m.index, i).trim();
-    // axioms have no `:=`: they end before the next unindented (or blank) line
-    else if (keyword === "axiom" && c === "\n" && depth === 0 && !/^[ \t]+\S/.test(clean.slice(i + 1, i + 200)))
-      return code.slice(m.index, i).trim();
-  }
-  return code.slice(m.index).trim().slice(0, 2000);
+  return m ? code.slice(m.index).trim().slice(0, 2000) : "";
 }
 
 /**
@@ -89,10 +83,27 @@ function readJsonValidated<T>(p: string, validate: (v: unknown) => T | undefined
   try { return validate(JSON.parse(fs.readFileSync(p, "utf8"))); } catch { return undefined; }
 }
 
+function mergeUsage(result: LeanifyResult, extra: AgentRun, wasCached: boolean): void {
+  if (extra.costUsd !== undefined) {
+    result.costUsd = (wasCached ? 0 : result.costUsd ?? 0) + extra.costUsd;
+  }
+  if (!extra.tokens) return;
+  if (wasCached || !result.tokens) {
+    result.tokens = { ...extra.tokens };
+  } else {
+    result.tokens = {
+      input: result.tokens.input + extra.tokens.input,
+      output: result.tokens.output + extra.tokens.output,
+      cacheRead: (result.tokens.cacheRead ?? 0) + (extra.tokens.cacheRead ?? 0),
+      cacheWrite: (result.tokens.cacheWrite ?? 0) + (extra.tokens.cacheWrite ?? 0),
+    };
+  }
+}
+
 export async function runCheck(o: PipelineOptions): Promise<LeanifyResult> {
   const t0 = Date.now();
-  const doc = parseTex(o.texText);
-  const target = envAtLine(doc, o.line);
+  const doc = o.doc ?? parseTex(o.texText);
+  const target = o.target ?? envAtLine(doc, o.line);
   if (!target) throw new Error(`No theorem-like environment at line ${o.line}. Put the cursor inside a theorem/lemma/proposition/corollary or its proof.`);
   const span = target.proof?.deferred ? `lines ${target.beginLine}-${target.endLine}, proof at ${target.proof.beginLine}-${target.proof.endLine}`
     : `lines ${target.beginLine}-${target.proof?.endLine ?? target.endLine}`;
@@ -147,10 +158,12 @@ export async function runCheck(o: PipelineOptions): Promise<LeanifyResult> {
     const systemPrompt = fs.readFileSync(path.join(o.extensionRoot, "prompts", "system.md"), "utf8");
     o.log(`Model: ${agentName}`);
     const run = await runBackend({ ...backend, job, jobDir, systemPrompt, task });
-    if (o.signal?.aborted) throw new Error("cancelled");
+    if (o.signal?.aborted) throw new CancelledError();
     // Nothing happened at all (bad key, unreachable server...): an error, not a verdict.
-    if (run.error && !fs.existsSync(path.join(jobDir, "attempts")) && !fs.existsSync(path.join(jobDir, "submission.json")))
+    if (run.error && !fs.existsSync(path.join(jobDir, "attempts")) && !fs.existsSync(path.join(jobDir, "submission.json"))) {
+      if (run.authFailed) throw new AuthError(run.error);
       throw new Error(run.error);
+    }
 
     const sub = readJsonValidated(path.join(jobDir, "submission.json"), validateSubmission);
     const ver = readJsonValidated(path.join(jobDir, "verification.json"), validateVerification);
@@ -227,9 +240,7 @@ export async function runCheck(o: PipelineOptions): Promise<LeanifyResult> {
       })));
       result.exploreCode = er.submission.lean_code;
     }
-    if (erun.costUsd !== undefined) result.costUsd = (cached ? 0 : result.costUsd ?? 0) + erun.costUsd;
-    if (erun.tokens && result.tokens && !cached) { result.tokens.input += erun.tokens.input; result.tokens.output += erun.tokens.output; }
-    else if (cached) result.tokens = erun.tokens;
+    mergeUsage(result, erun, !!cached);
     result.explored = !o.signal?.aborted;
   }
 

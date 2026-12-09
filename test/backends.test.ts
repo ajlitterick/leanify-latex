@@ -142,6 +142,7 @@ describe("OpenAI-compatible loop", () => {
     try {
       const run = await runOpenAI({ ...defaultConfig.openai, preset: "custom", baseUrl: srv.url, model: "m" }, "k", loop(host));
       expect(run.ok).toBe(false);
+      expect(run.authFailed).toBe(true);
       expect(run.error).toMatch(/authentication failed/);
     } finally { await srv.close(); }
   });
@@ -209,7 +210,27 @@ describe("Anthropic loop", () => {
     const srv = await mockServer([(_b, res) => { res.statusCode = 401; res.setHeader("content-type", "application/json"); res.end(JSON.stringify({ type: "error", error: { type: "authentication_error", message: "invalid x-api-key" } })); }]);
     try {
       const run = await runAnthropic({ ...defaultConfig.anthropic, baseUrl: srv.url }, "bad", loop(host));
+      expect(run.authFailed).toBe(true);
       expect(run.error).toMatch(/Choose model provider|ant auth login/);
+    } finally { await srv.close(); }
+  });
+
+  it("falls back automatically if a model rejects adaptive thinking with 400", async () => {
+    const srv = await mockServer([
+      (_b, res) => {
+        res.statusCode = 400;
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: "thinking.type adaptive is not supported" } }));
+      },
+      sse([{ type: "tool_use", id: "t1", name: "submit", input: submitArgs("certified") }], "tool_use"),
+    ]);
+    try {
+      const run = await runAnthropic({ ...defaultConfig.anthropic, model: "claude-future-lite", baseUrl: srv.url }, "k", loop(host));
+      expect(run.ok).toBe(true);
+      expect(srv.bodies).toHaveLength(2);
+      expect(srv.bodies[0].thinking).toEqual({ type: "adaptive" });
+      expect(srv.bodies[1].thinking).toBeUndefined();
+      expect(srv.bodies[1].output_config).toBeUndefined();
     } finally { await srv.close(); }
   });
 });
