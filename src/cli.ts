@@ -3,7 +3,7 @@
 import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
-import { mergeConfig, LeanifyConfig, secretsFromEnv, configProblem, describeAgent, ProviderId } from "./config";
+import { mergeConfig, LeanifyConfig, secretsFromEnv, configProblem, describeAgent, isProviderId, PROVIDER_IDS, OPENAI_PRESETS, OpenAIPresetId } from "./config";
 import { makeRunner, smokeTest } from "./lean/runner";
 import { verifyCode, probeUnused, Verdict } from "./lean/verify";
 import { formatDiagnostics } from "./lean/diagnostics";
@@ -22,11 +22,13 @@ const USAGE = `usage:
 common options:
   --config cfg.json        default: ./leanify.config.json if present (same shape as the settings:
                            {"runner": {...}, "agent": {...}, "anthropic": {...}, "openai": {...}})
-  --provider P             claude-code | anthropic | openai
-  --preset NAME            OpenAI-compatible preset: openai, openrouter, gemini, deepseek, mistral, ollama, custom
+  --provider P             claude-code | codex | antigravity | anthropic | openai
+  --preset NAME            OpenAI-compatible preset: openai, openrouter, gemini, deepseek, mistral,
+                           ollama, lmstudio, llamacpp, vllm, custom
   --model M                model for the chosen provider
 API keys come from the environment: ANTHROPIC_API_KEY (or an \`ant auth login\` profile),
-OPENAI_API_KEY, OPENROUTER_API_KEY, GEMINI_API_KEY, DEEPSEEK_API_KEY, MISTRAL_API_KEY.`;
+OPENAI_API_KEY, OPENROUTER_API_KEY, GEMINI_API_KEY, DEEPSEEK_API_KEY, MISTRAL_API_KEY.
+The claude-code, codex and antigravity providers use the login of the \`claude\`, \`codex\` and \`agy\` CLIs.`;
 
 function usage(): never {
   console.error(USAGE);
@@ -56,13 +58,21 @@ function loadConfig(args: string[]): LeanifyConfig {
   const p = opt(args, "--config") ?? (fs.existsSync("leanify.config.json") ? "leanify.config.json" : undefined);
   const cfg = mergeConfig(p ? JSON.parse(fs.readFileSync(p, "utf8")) : {});
   const provider = opt(args, "--provider");
-  if (provider) cfg.agent.provider = provider as ProviderId;
+  if (provider) {
+    if (!isProviderId(provider)) { console.error(`unknown --provider "${provider}" (expected one of: ${PROVIDER_IDS.join(", ")})`); process.exit(2); }
+    cfg.agent.provider = provider;
+  }
   const preset = opt(args, "--preset");
-  if (preset) cfg.openai.preset = preset as any;
+  if (preset) {
+    if (!(preset in OPENAI_PRESETS)) { console.error(`unknown --preset "${preset}" (expected one of: ${Object.keys(OPENAI_PRESETS).join(", ")})`); process.exit(2); }
+    cfg.openai.preset = preset as OpenAIPresetId;
+  }
   const model = opt(args, "--model");
   if (model) {
     if (cfg.agent.provider === "anthropic") cfg.anthropic.model = model;
     else if (cfg.agent.provider === "openai") cfg.openai.model = model;
+    else if (cfg.agent.provider === "codex") cfg.codex.model = model;
+    else if (cfg.agent.provider === "antigravity") cfg.antigravity.model = model;
     else cfg.claudeCode.model = model;
   }
   return cfg;

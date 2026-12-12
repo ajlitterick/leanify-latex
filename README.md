@@ -14,8 +14,9 @@
   stronger conclusion. Each one is proved in Lean before it is marked as verified.
 
 Leanify works with **any capable model**: Claude (through the Claude Code CLI or the Anthropic API),
-OpenAI, Google Gemini, OpenRouter, DeepSeek, Mistral, or a model on your own hardware (Ollama, vLLM,
-LM Studio, or any OpenAI-compatible server). **Lean** can run on this computer or on another machine
+OpenAI (through the Codex CLI or the API), Google Gemini (through the Antigravity CLI or the API),
+OpenRouter, DeepSeek, Mistral, or a model on your own hardware (Ollama, LM Studio, llama.cpp, vLLM, or
+any OpenAI-compatible server). **Lean** can run on this computer or on another machine
 over SSH.
 
 ## Getting started
@@ -37,8 +38,11 @@ A guided version of these steps is in *Help → Get Started → Get started with
 | `leanify.provider` | Sign-in | Notes |
 |---|---|---|
 | `claude-code` | the `claude` CLI, logged in | uses your Claude plan; nothing to configure in Leanify |
+| `codex` | the OpenAI `codex` CLI, logged in | uses your ChatGPT plan; optional `leanify.codex.model`, `.reasoningEffort` |
+| `antigravity` | Google's `agy` CLI, logged in | uses your Google account; optional `leanify.antigravity.model` (a slug from `agy models`), `.effort` |
 | `anthropic` | an API key, `ANTHROPIC_API_KEY`, or `ant auth login` | `leanify.anthropic.model` (default `claude-opus-5-5`), `.effort` |
-| `openai` + `leanify.openai.preset` | a provider API key | presets: `openai`, `openrouter`, `gemini`, `deepseek`, `mistral`, `ollama`, `custom` (set `leanify.openai.baseUrl`) |
+| `openai` + `leanify.openai.preset` | a provider API key | presets: `openai`, `openrouter`, `gemini`, `deepseek`, `mistral` |
+| `openai` + a local preset | none | presets: `ollama`, `lmstudio`, `llamacpp`, `vllm` (default ports), or `custom` (set `leanify.openai.baseUrl`) |
 
 For the `openai` provider, set `leanify.openai.model` to the model name your provider uses. The model
 **must support tool (function) calling**. Strong reasoning models do much better: formalising real
@@ -67,8 +71,11 @@ check your provider's data policy.
 ```
 
 - **The model has exactly two tools.** `lean_check` compiles a Lean file. `submit` hands in the result.
-  It cannot read or write your files or run commands. With the Claude Code CLI it runs with all built-in
-  tools disabled.
+  It cannot read or write your files or run commands. The agent CLIs are locked down to match: Claude
+  Code runs with all built-in tools disabled; Codex runs with its command, file-editing, web and
+  sub-agent tools switched off, in a read-only sandbox, ignoring your own `config.toml`; Antigravity
+  runs with deny rules for every command, file and URL, for that run only. (Antigravity's built-in web
+  search cannot be switched off, so the model may search the web; it still cannot touch your disk.)
 - **Trust boundary.** On `submit`, Leanify recompiles the code and runs `#print axioms leanify_main`.
   Only Lean's answer can produce *certified* or *refuted*. The code is also scanned for ways to fake a
   proof: extra `axiom`s, `native_decide`, `implemented_by`, metaprogramming, `#exit`, and non-Mathlib
@@ -145,12 +152,12 @@ compiling on a laptop. SSH mode needs no scp or shared drive: each file travels 
 ## Command line
 
 The same pipeline runs without VS Code. The configuration goes in `leanify.config.json`, with the same
-shape as the settings: `{"runner": {...}, "agent": {...}, "anthropic": {...}, "openai": {...}}`. API keys
-come from the environment.
+shape as the settings: `{"runner": {...}, "agent": {...}, "anthropic": {...}, "openai": {...}, "codex": {...},
+"antigravity": {...}}`. API keys come from the environment.
 
 ```
 node dist/cli.js test-connection
-node dist/cli.js check paper.tex:120 [--provider anthropic|openai|claude-code] [--preset gemini] [--model M] [--no-cache] [--json]
+node dist/cli.js check paper.tex:120 [--provider claude-code|codex|antigravity|anthropic|openai] [--preset gemini] [--model M] [--no-cache] [--json]
 node dist/cli.js blueprint paper.tex [--html out.html] [--dot out.dot] [--json]   # status of every result; runs nothing
 node dist/cli.js verify Foo.lean [--claimed certified]     # run the trust-boundary checks on a file
 node dist/cli.js probe Foo.lean h1 h2                      # which hypotheses are redundant

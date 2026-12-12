@@ -9,6 +9,8 @@ import { JobFile } from "../types";
 import { ToolHost } from "../toolHost";
 import { AgentRun } from "./common";
 import { runClaudeCode } from "./claudeCode";
+import { runCodex } from "./codex";
+import { runAntigravity } from "./antigravity";
 import { runAnthropic } from "./anthropic";
 import { runOpenAI } from "./openai";
 
@@ -22,8 +24,8 @@ export interface BackendOptions {
   runner: LeanRunner;
   systemPrompt: string;
   task: string;
-  mcpServerScript: string;     // Claude Code CLI only
-  nodeExecutable: string;      // Claude Code CLI only
+  mcpServerScript: string;     // agent-CLI backends only
+  nodeExecutable: string;      // agent-CLI backends only
   log: (s: string) => void;
   signal?: AbortSignal;
 }
@@ -33,13 +35,17 @@ export async function runBackend(o: BackendOptions): Promise<AgentRun> {
   fs.writeFileSync(path.join(o.jobDir, "system.md"), o.systemPrompt, "utf8");
   const { agent } = o.config;
 
-  if (agent.provider === "claude-code") {
-    return runClaudeCode({
-      cfg: o.config.claudeCode, timeoutMinutes: agent.timeoutMinutes, jobDir: o.jobDir,
+  // Agent CLIs: the tools are served to the CLI by the leanify MCP server, a separate process.
+  if (agent.provider === "claude-code" || agent.provider === "codex" || agent.provider === "antigravity") {
+    const cli = {
+      timeoutMinutes: agent.timeoutMinutes, jobDir: o.jobDir,
       systemPrompt: o.systemPrompt, task: o.task, mcpServerScript: o.mcpServerScript,
       nodeExecutable: o.nodeExecutable, toolTimeoutMs: (o.config.runner.timeoutSeconds + 180) * 1000,
       log: o.log, signal: o.signal,
-    });
+    };
+    if (agent.provider === "codex") return runCodex({ ...cli, cfg: o.config.codex });
+    if (agent.provider === "antigravity") return runAntigravity({ ...cli, cfg: o.config.antigravity });
+    return runClaudeCode({ ...cli, cfg: o.config.claudeCode });
   }
 
   // In-process backends: the tools run right here, with a log file like the MCP server's.

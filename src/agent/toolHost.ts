@@ -1,4 +1,4 @@
-// The two tools the model gets, independent of how it is reached (MCP for the Claude Code CLI,
+// The two tools the model gets, independent of how it is reached (MCP for the agent CLIs,
 // in-process for the API providers). All verification happens here, so every backend gets the
 // same trust boundary.
 

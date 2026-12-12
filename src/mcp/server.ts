@@ -1,5 +1,5 @@
 // Minimal MCP stdio server (newline-delimited JSON-RPC 2.0) exposing the ToolHost tools to the
-// Claude Code CLI backend. Started by `claude` from the job's MCP config with LEANIFY_JOB=<job dir>.
+// agent-CLI backends (Claude Code, Codex, Antigravity). Started by the CLI from the job's MCP config with LEANIFY_JOB=<job dir>.
 
 import * as fs from "fs";
 import * as path from "path";

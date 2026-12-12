@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- New providers: the **OpenAI Codex CLI** (`leanify.provider: codex`, uses your ChatGPT plan) and the
+  **Google Antigravity CLI** (`antigravity`, the `agy` command, uses your Google account). Like the
+  Claude Code CLI, each runs headless with its own tools locked down and only `lean_check` and `submit`
+  available.
+- Local models: `lmstudio`, `llamacpp` and `vllm` join `ollama` as named presets in the provider picker.
+- Renamed to avoid confusion with an unrelated project called Leanify: the package and repository are
+  now `leanify-latex`, and the Marketplace name is "Leanify: check LaTeX theorems in Lean". Commands and
+  settings keep the `leanify` prefix.
+- The command line rejects an unknown `--provider` or `--preset` instead of ignoring it.
+
 ## 0.4.0
 
 - The running text of the paper is sent with each check: the paragraphs just before the result, and

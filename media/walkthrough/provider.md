@@ -5,9 +5,11 @@ Leanify needs a model that can call tools and reason about mathematics. You can 
 | Provider | How you sign in |
 |---|---|
 | **Claude Code CLI** | install `claude` and log in once; uses your Claude plan |
+| **OpenAI Codex CLI** | install `codex` and log in once; uses your ChatGPT plan |
+| **Google Antigravity CLI** | install `agy` and log in once; uses your Google account |
 | **Anthropic API** | an API key, `ANTHROPIC_API_KEY`, or `ant auth login` |
 | **OpenAI, OpenRouter, Gemini, DeepSeek, Mistral** | an API key from the provider |
-| **Ollama, vLLM, LM Studio, other OpenAI-compatible servers** | usually no key; runs on your own hardware |
+| **Ollama, LM Studio, llama.cpp, vLLM, other OpenAI-compatible servers** | usually no key; runs on your own hardware |
 
 API keys are stored in your operating system's keychain (VS Code Secret Storage), never in your settings files.
 

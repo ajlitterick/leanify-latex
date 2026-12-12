@@ -1,4 +1,4 @@
-// Process-tree termination shared between LeanRunner and the Claude Code CLI backend.
+// Process-tree termination shared between LeanRunner and the agent-CLI backends.
 
 import { spawnSync, ChildProcess } from "child_process";
 

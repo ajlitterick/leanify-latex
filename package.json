@@ -1,6 +1,6 @@
 {
-  "name": "leanify",
-  "displayName": "Leanify",
+  "name": "leanify-latex",
+  "displayName": "Leanify: check LaTeX theorems in Lean",
   "description": "Check the theorem under your cursor in a LaTeX file with Lean 4 + Mathlib: get a machine-checked certificate, or the first line where the argument breaks. Works with Claude, OpenAI, Gemini, OpenRouter, DeepSeek, Mistral or local models; Lean can run locally or on a remote machine.",
   "version": "0.4.0",
   "publisher": "local",
@@ -126,6 +126,8 @@
           "type": "string",
           "enum": [
             "claude-code",
+            "codex",
+            "antigravity",
             "anthropic",
             "openai"
           ],
@@ -133,8 +135,10 @@
           "order": 0,
           "enumDescriptions": [
             "Claude Code CLI (`claude`), using your Claude subscription or its own login",
+            "OpenAI Codex CLI (`codex`), using your ChatGPT plan or its own login",
+            "Google Antigravity CLI (`agy`), using your Google account",
             "Anthropic Messages API (API key, ANTHROPIC_API_KEY, or `ant auth login`)",
-            "Any OpenAI-compatible Chat Completions API: OpenAI, OpenRouter, Gemini, DeepSeek, Mistral, Ollama, vLLM, ..."
+            "Any OpenAI-compatible Chat Completions API: OpenAI, OpenRouter, Gemini, DeepSeek, Mistral, or a local model (Ollama, LM Studio, llama.cpp, vLLM, ...)"
           ],
           "markdownDescription": "Which model backend formalises your mathematics. Run **Leanify: Choose model provider** to set this up, including API keys (stored in your OS keychain, never in settings)."
         },
@@ -190,11 +194,14 @@
             "deepseek",
             "mistral",
             "ollama",
+            "lmstudio",
+            "llamacpp",
+            "vllm",
             "custom"
           ],
           "default": "openai",
           "order": 20,
-          "description": "OpenAI-compatible provider (sets the endpoint and which API key is used)."
+          "description": "OpenAI-compatible provider (sets the endpoint and which API key is used). `ollama`, `lmstudio`, `llamacpp` and `vllm` are local servers on their default ports; set `leanify.openai.baseUrl` if yours listens elsewhere."
         },
         "leanify.openai.model": {
           "type": "string",
@@ -206,7 +213,7 @@
           "type": "string",
           "default": "",
           "order": 22,
-          "description": "Override the endpoint (required for the 'custom' preset), e.g. http://localhost:8000/v1."
+          "description": "Override the preset's endpoint (required for the 'custom' preset), e.g. http://localhost:8000/v1."
         },
         "leanify.openai.reasoningEffort": {
           "type": "string",
@@ -237,6 +244,42 @@
           "default": 0,
           "order": 32,
           "description": "If > 0, passed as --max-budget-usd (API-key billing only)."
+        },
+        "leanify.codex.executable": {
+          "type": "string",
+          "default": "codex",
+          "order": 33,
+          "description": "Path to the OpenAI Codex CLI."
+        },
+        "leanify.codex.model": {
+          "type": "string",
+          "default": "",
+          "order": 34,
+          "description": "Model passed to `codex --model` (empty = CLI default). Your own Codex config.toml is not read."
+        },
+        "leanify.codex.reasoningEffort": {
+          "type": "string",
+          "default": "",
+          "order": 35,
+          "description": "Optional reasoning effort for Codex (e.g. low/medium/high/xhigh); empty = CLI default."
+        },
+        "leanify.antigravity.executable": {
+          "type": "string",
+          "default": "agy",
+          "order": 36,
+          "description": "Path to the Google Antigravity CLI."
+        },
+        "leanify.antigravity.model": {
+          "type": "string",
+          "default": "",
+          "order": 37,
+          "description": "Model slug passed to `agy --model`, as listed by `agy models` (empty = CLI default)."
+        },
+        "leanify.antigravity.effort": {
+          "type": "string",
+          "default": "",
+          "order": 38,
+          "description": "Optional reasoning effort passed to `agy --effort` (low/medium/high/xhigh/max, depending on the model); empty = the model's default."
         },
         "leanify.explore": {
           "type": "boolean",
@@ -341,7 +384,7 @@
           {
             "id": "provider",
             "title": "Choose a model",
-            "description": "Leanify uses a language model to translate your statement and proof into Lean. Pick Claude (CLI or API), an OpenAI-compatible provider, or a local model.\n[Choose model provider](command:leanify.chooseProvider)",
+            "description": "Leanify uses a language model to translate your statement and proof into Lean. Pick Claude (CLI or API), the Codex or Antigravity CLI, an OpenAI-compatible provider, or a local model.\n[Choose model provider](command:leanify.chooseProvider)",
             "media": {
               "markdown": "media/walkthrough/provider.md"
             },

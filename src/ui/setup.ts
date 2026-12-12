@@ -33,6 +33,16 @@ export function getConfig(): LeanifyConfig {
       model: c.get("claudeCode.model", d.claudeCode.model),
       maxBudgetUsd: c.get("claudeCode.maxBudgetUsd", d.claudeCode.maxBudgetUsd),
     },
+    codex: {
+      executable: c.get("codex.executable", d.codex.executable) || d.codex.executable,
+      model: c.get("codex.model", d.codex.model),
+      reasoningEffort: c.get("codex.reasoningEffort", d.codex.reasoningEffort),
+    },
+    antigravity: {
+      executable: c.get("antigravity.executable", d.antigravity.executable) || d.antigravity.executable,
+      model: c.get("antigravity.model", d.antigravity.model),
+      effort: c.get("antigravity.effort", d.antigravity.effort),
+    },
     anthropic: {
       model: c.get("anthropic.model", d.anthropic.model) || d.anthropic.model,
       effort: c.get<Effort>("anthropic.effort", d.anthropic.effort),
@@ -68,10 +78,12 @@ type Choice = vscode.QuickPickItem & { provider: ProviderId; preset?: OpenAIPres
 function providerChoices(): Choice[] {
   const items: Choice[] = [
     { label: "$(terminal) Claude Code CLI", description: "uses your Claude subscription via the `claude` command", provider: "claude-code" },
+    { label: "$(terminal) OpenAI Codex CLI", description: "uses your ChatGPT plan (or API key) via the `codex` command", provider: "codex" },
+    { label: "$(terminal) Google Antigravity CLI", description: "uses your Google account via the `agy` command", provider: "antigravity" },
     { label: "$(key) Anthropic API", description: "Claude models with an API key or `ant auth login`", provider: "anthropic" },
   ];
   for (const [id, p] of Object.entries(OPENAI_PRESETS)) {
-    items.push({ label: `$(globe) ${p.label}`, description: id === "custom" ? "any server speaking the OpenAI Chat Completions API" : "OpenAI-compatible API", provider: "openai", preset: id as OpenAIPresetId });
+    items.push({ label: `$(globe) ${p.label}`, description: id === "custom" ? "any server speaking the OpenAI Chat Completions API" : p.needsKey ? "OpenAI-compatible API" : "runs on your own hardware; nothing leaves this machine", provider: "openai", preset: id as OpenAIPresetId });
   }
   return items;
 }
@@ -86,6 +98,22 @@ export async function setupProvider(ctx: vscode.ExtensionContext): Promise<boole
   if (pick.provider === "claude-code") {
     await conf.update("provider", "claude-code", G);
     vscode.window.showInformationMessage("Leanify will use the Claude Code CLI. Make sure `claude` is installed and logged in.");
+    return true;
+  }
+
+  if (pick.provider === "codex" || pick.provider === "antigravity") {
+    const codex = pick.provider === "codex";
+    const name = codex ? "Codex CLI" : "Antigravity CLI";
+    const cmd = codex ? "codex" : "agy";
+    const model = await vscode.window.showInputBox({
+      title: `${name} model (optional)`, value: conf.get(`${pick.provider}.model`) || "", ignoreFocusOut: true,
+      prompt: codex ? "Leave empty for the CLI's default model, or give a model name for `codex --model`."
+        : "Leave empty for the CLI's default model, or give a slug from `agy models`, e.g. gemini-4-neon-high.",
+    });
+    if (model === undefined) return false;
+    await conf.update("provider", pick.provider, G);
+    await conf.update(`${pick.provider}.model`, model.trim(), G);
+    vscode.window.showInformationMessage(`Leanify will use the ${name}. Make sure \`${cmd}\` is installed and logged in (run it once in a terminal).`);
     return true;
   }
 

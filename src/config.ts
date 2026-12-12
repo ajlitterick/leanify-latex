@@ -16,7 +16,9 @@ export interface RunnerConfig {
   keepFiles: boolean;
 }
 
-export type ProviderId = "claude-code" | "anthropic" | "openai";
+export const PROVIDER_IDS = ["claude-code", "codex", "antigravity", "anthropic", "openai"] as const;
+export type ProviderId = (typeof PROVIDER_IDS)[number];
+export const isProviderId = (v: unknown): v is ProviderId => (PROVIDER_IDS as readonly unknown[]).includes(v);
 
 export type Effort = "low" | "medium" | "high" | "xhigh" | "max";
 
@@ -30,6 +32,20 @@ export interface ClaudeCodeConfig {
   executable: string;
   model: string;              // "" = CLI default
   maxBudgetUsd: number;
+}
+
+/** OpenAI Codex CLI (`codex exec`), signed in with ChatGPT or an API key. */
+export interface CodexConfig {
+  executable: string;
+  model: string;              // "" = CLI default
+  reasoningEffort: string;    // "" = CLI default
+}
+
+/** Google Antigravity CLI (`agy`). */
+export interface AntigravityConfig {
+  executable: string;
+  model: string;              // a slug from `agy models`; "" = CLI default
+  effort: string;             // "" = the model's default
 }
 
 export interface AnthropicConfig {
@@ -51,6 +67,8 @@ export interface LeanifyConfig {
   runner: RunnerConfig;
   agent: AgentConfig;
   claudeCode: ClaudeCodeConfig;
+  codex: CodexConfig;
+  antigravity: AntigravityConfig;
   anthropic: AnthropicConfig;
   openai: OpenAIConfig;
   explore: boolean;
@@ -65,6 +83,9 @@ export const OPENAI_PRESETS = {
   deepseek: { label: "DeepSeek", baseUrl: "https://api.deepseek.com/v1", keyEnv: "DEEPSEEK_API_KEY", needsKey: true },
   mistral: { label: "Mistral", baseUrl: "https://api.mistral.ai/v1", keyEnv: "MISTRAL_API_KEY", needsKey: true },
   ollama: { label: "Ollama (local)", baseUrl: "http://localhost:11434/v1", keyEnv: "OLLAMA_API_KEY", needsKey: false },
+  lmstudio: { label: "LM Studio (local)", baseUrl: "http://localhost:1234/v1", keyEnv: "LMSTUDIO_API_KEY", needsKey: false },
+  llamacpp: { label: "llama.cpp server (local)", baseUrl: "http://localhost:8080/v1", keyEnv: "LLAMACPP_API_KEY", needsKey: false },
+  vllm: { label: "vLLM (local)", baseUrl: "http://localhost:8000/v1", keyEnv: "VLLM_API_KEY", needsKey: false },
   custom: { label: "Custom OpenAI-compatible server", baseUrl: "", keyEnv: "OPENAI_API_KEY", needsKey: false },
 } as const;
 export type OpenAIPresetId = keyof typeof OPENAI_PRESETS;
@@ -93,6 +114,8 @@ export const defaultConfig: LeanifyConfig = {
   runner: defaultRunner,
   agent: { provider: "claude-code", timeoutMinutes: 30, maxTurns: 60 },
   claudeCode: { executable: "claude", model: "", maxBudgetUsd: 0 },
+  codex: { executable: "codex", model: "", reasoningEffort: "" },
+  antigravity: { executable: "agy", model: "", effort: "" },
   anthropic: { model: "claude-opus-5-5", effort: "high", baseUrl: "", refusalFallback: true },
   openai: { preset: "openai", baseUrl: "", model: "", reasoningEffort: "", maxTokens: 0 },
   explore: false,
@@ -111,11 +134,13 @@ export function mergeConfig(partial: unknown): LeanifyConfig {
   const r = isPlainObj(p.runner) ? p.runner : {};
   const a = isPlainObj(p.agent) ? p.agent : {};
   const cc = isPlainObj(p.claudeCode) ? p.claudeCode : {};
+  const cx = isPlainObj(p.codex) ? p.codex : {};
+  const ag = isPlainObj(p.antigravity) ? p.antigravity : {};
   const an = isPlainObj(p.anthropic) ? p.anthropic : {};
   const oa = isPlainObj(p.openai) ? p.openai : {};
   const d = defaultConfig;
   const mode = r.mode === "ssh" || r.mode === "local" ? r.mode : d.runner.mode;
-  const provider: ProviderId = a.provider === "claude-code" || a.provider === "anthropic" || a.provider === "openai" ? a.provider : d.agent.provider;
+  const provider: ProviderId = isProviderId(a.provider) ? a.provider : d.agent.provider;
   const effort: Effort = an.effort === "low" || an.effort === "medium" || an.effort === "high" || an.effort === "xhigh" || an.effort === "max" ? an.effort : d.anthropic.effort;
   const preset: OpenAIPresetId = typeof oa.preset === "string" && oa.preset in OPENAI_PRESETS ? (oa.preset as OpenAIPresetId) : d.openai.preset;
   return {
@@ -142,6 +167,16 @@ export function mergeConfig(partial: unknown): LeanifyConfig {
       model: strOr(cc.model, d.claudeCode.model),
       maxBudgetUsd: Math.max(0, numOr(cc.maxBudgetUsd, d.claudeCode.maxBudgetUsd)),
     },
+    codex: {
+      executable: strOr(cx.executable, d.codex.executable) || d.codex.executable,
+      model: strOr(cx.model, d.codex.model),
+      reasoningEffort: strOr(cx.reasoningEffort, d.codex.reasoningEffort),
+    },
+    antigravity: {
+      executable: strOr(ag.executable, d.antigravity.executable) || d.antigravity.executable,
+      model: strOr(ag.model, d.antigravity.model),
+      effort: strOr(ag.effort, d.antigravity.effort),
+    },
     anthropic: {
       model: strOr(an.model, d.anthropic.model) || d.anthropic.model,
       effort,
@@ -164,6 +199,8 @@ export function mergeConfig(partial: unknown): LeanifyConfig {
 export function describeAgent(c: LeanifyConfig): string {
   switch (c.agent.provider) {
     case "claude-code": return `Claude Code CLI${c.claudeCode.model ? ` (${c.claudeCode.model})` : ""}`;
+    case "codex": return `Codex CLI${c.codex.model ? ` (${c.codex.model}${c.codex.reasoningEffort ? `, effort ${c.codex.reasoningEffort}` : ""})` : ""}`;
+    case "antigravity": return `Antigravity CLI${c.antigravity.model ? ` (${c.antigravity.model})` : ""}`;
     case "anthropic": return `Anthropic API (${c.anthropic.model}, effort ${c.anthropic.effort})`;
     case "openai": return `${OPENAI_PRESETS[c.openai.preset]?.label ?? c.openai.preset} (${c.openai.model || "no model set"})`;
   }
