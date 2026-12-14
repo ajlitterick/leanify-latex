@@ -92,7 +92,11 @@ function lineOfIndex(text: string, idx: number): number {
  * Static scan for constructs that could fake a proof. `sorry` is not flagged here: it is
  * allowed in partial results, and `#print axioms` (sorryAx) is the authority on it.
  */
-export function staticCheck(code: string): StaticIssue[] {
+export function staticCheck(code: string, opts?: { allowedImports?: readonly string[] }): StaticIssue[] {
+  const extra = opts?.allowedImports ?? [];
+  const importAllowed = (m: string) =>
+    /^(Mathlib|Batteries|Aesop|Qq|Plausible|ProofWidgets|Lean|Init|Std)(\.|$)/.test(m) ||
+    extra.some((x) => m === x || m.startsWith(x + "."));
   const issues: StaticIssue[] = [];
   const clean = stripLeanComments(code);
   const lines = clean.split("\n");
@@ -106,8 +110,8 @@ export function staticCheck(code: string): StaticIssue[] {
     if (/^\s*import\b/.test(l)) {
       if (seenNonImport) return; // Lean itself rejects late imports
       for (const m of l.trim().split(/\s+/).slice(1))
-        if (!/^(Mathlib|Batteries|Aesop|Qq|Plausible|ProofWidgets|Lean|Init|Std)(\.|$)/.test(m))
-          issues.push({ line: i + 1, message: `import of non-library module ${m}` });
+        if (!importAllowed(m))
+          issues.push({ line: i + 1, message: `import of non-library module ${m}` + (extra.length ? ` (allowed: Mathlib and ${extra.join(", ")})` : "") });
       return;
     }
     if (l.trim()) seenNonImport = true;
@@ -182,6 +186,8 @@ export interface VerifyOutcome {
 export interface VerifyOptions {
   /** Allowed short (or fully-qualified `Leanify.Context.*`) context axiom names. When provided, any other `Leanify.Context.*` axiom is rejected. */
   allowedContext?: Iterable<string>;
+  /** Modules of the author's library (and their submodules) that may be imported besides Mathlib. */
+  allowedImports?: readonly string[];
 }
 
 function makeAxiomAllowlist(opts?: VerifyOptions) {
@@ -228,7 +234,7 @@ export async function verifyCode(
   runner: LeanRunner, code: string, name: string, claimed: Verdict, signal?: AbortSignal, opts?: VerifyOptions,
 ): Promise<VerifyOutcome> {
   const issues: string[] = [];
-  const statics = staticCheck(code);
+  const statics = staticCheck(code, opts);
   for (const s of statics) issues.push(`line ${s.line}: ${s.message}`);
 
   const clean = stripLeanComments(code);
@@ -454,7 +460,7 @@ export async function verifyStrengthenings(
   runner: LeanRunner, code: string, name: string, keys: string[], signal?: AbortSignal, opts?: VerifyOptions,
 ): Promise<{ ok: Map<string, boolean>; issues: string[] }> {
   const ok = new Map<string, boolean>();
-  const statics = staticCheck(code);
+  const statics = staticCheck(code, opts);
   if (statics.length) {
     for (const k of keys) ok.set(k, false);
     return { ok, issues: statics.map((s) => `line ${s.line}: ${s.message}`) };

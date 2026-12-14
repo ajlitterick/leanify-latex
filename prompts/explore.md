@@ -12,7 +12,8 @@ Stop after at most 3 good candidates.
 
 You have two tools: `lean_check` (compile a full Lean file) and `submit`. Rules:
 
-- Produce ONE Lean file that starts with `import Mathlib` and contains the original
+- Produce ONE Lean file that starts with `import Mathlib` (plus the author's library imports, if
+  the task lists them and the original uses them) and contains the original
   `theorem leanify_main` unchanged (with its proof), plus your improvements as
   `theorem leanify_strong_1`, `leanify_strong_2`, and so on. Each must be top-level and fully
   explicit. Reuse the same `Leanify.Context` axioms if needed; add no others.

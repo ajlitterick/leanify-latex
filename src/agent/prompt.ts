@@ -86,10 +86,32 @@ export function notesFor(doc: TexDocument, target: TexEnv): Note[] {
   return [...doc.globalNotes, ...target.notes];
 }
 
+/** The author's own Lean library, as offered to the model. */
+export interface LibraryContext {
+  imports: string[];
+  summary?: string;           // contents of `leanify.library.summaryFile`, already clipped
+}
+
+/** Prompt section describing the author's library ("" when none is configured). */
+export function librarySection(lib?: LibraryContext): string {
+  if (!lib?.imports.length) return "";
+  const imports = lib.imports.map((m) => `import ${m}`).join("\n");
+  return `## The author's Lean library\n\n` +
+    `Besides Mathlib, the author has a Lean library of their own, built in the same Lean project. Your file may import ` +
+    `these modules and their submodules (put the lines right after \`import Mathlib\`):\n\n\`\`\`lean\nimport Mathlib\n${imports}\n\`\`\`\n\n` +
+    `The paper builds on this library. When the paper uses a notion that the library defines, use the library's ` +
+    `definition rather than writing your own, provided it agrees with the paper (if it does not, follow the paper and say ` +
+    `so in \`formalisation_notes\`). Use the library's theorems like Mathlib's: they are ordinary proved results, not ` +
+    `axioms. Some may still depend on \`sorry\`; \`#print axioms <name>\` shows this, and a proof using one cannot be certified. ` +
+    `Read exact signatures with \`#check @Name\` and \`#print Name\` in a \`lean_check\`.` +
+    (lib.summary ? `\n\nSummary of the library (written by the author or generated from its source; names are fully qualified):\n\n${lib.summary}` :
+      `\n\nNo summary of the library is available: explore it with \`#check\`, \`#print\` and \`open ... in #check\`.`);
+}
+
 export function buildTask(opts: {
-  texText: string; texFile: string; doc: TexDocument; target: TexEnv; axioms: ContextAxiom[]; leanVersion: string;
+  texText: string; texFile: string; doc: TexDocument; target: TexEnv; axioms: ContextAxiom[]; leanVersion: string; library?: LibraryContext;
 }): string {
-  const { texText, texFile, doc, target, axioms, leanVersion } = opts;
+  const { texText, texFile, doc, target, axioms, leanVersion, library } = opts;
   const parts: string[] = [];
   const p = target.proof;
   parts.push(`# Task\n\nCheck ${envDisplayName(target)} from \`${texFile}\`` +
@@ -97,6 +119,8 @@ export function buildTask(opts: {
       : p.deferred ? `, together with its proof. The paper states this result early and proves it later (lines ${p.beginLine}-${p.endLine}), after preliminary results that the proof may use.`
       : `, together with its proof.`));
   parts.push(`Lean environment:\n${leanVersion || "(unknown version)"}`);
+  const lib = librarySection(library);
+  if (lib) parts.push(lib);
 
   const notes = notesFor(doc, target);
   if (notes.length) {
@@ -133,13 +157,14 @@ export function buildTask(opts: {
   return parts.join("\n\n");
 }
 
-export function buildExploreTask(opts: { texText: string; target: TexEnv; leanCode: string; backTranslation: string; leanVersion: string }): string {
-  const { texText, target, leanCode, backTranslation, leanVersion } = opts;
+export function buildExploreTask(opts: { texText: string; target: TexEnv; leanCode: string; backTranslation: string; leanVersion: string; library?: LibraryContext }): string {
+  const { texText, target, leanCode, backTranslation, leanVersion, library } = opts;
   const p = target.proof;
   const src = numbered(texText, target.beginLine, target.endLine) + (p ? `\n...\n${numbered(texText, p.beginLine, p.endLine)}` : "");
   return [
     `# Task\n\nFind and prove stronger versions of ${envDisplayName(target)}.`,
     `Lean environment:\n${leanVersion}`,
+    ...(library?.imports.length ? [librarySection(library)] : []),
     `## The LaTeX\n\n\`\`\`latex\n${src}\n\`\`\``,
     `## Certified Lean formalisation (statement reads: ${backTranslation})\n\n\`\`\`lean\n${leanCode}\n\`\`\``,
     `When finished, call \`submit\`.`,

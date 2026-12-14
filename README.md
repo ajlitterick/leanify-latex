@@ -56,7 +56,8 @@ wrong proof, because the verdict comes from Lean (see below). The one thing no m
 
 The theorem being checked, its proof, the statements of earlier results and definitions in the same file,
 the running text just before the result (plus earlier paragraphs that introduce notation), any `% leanify:`
-notes that apply to it, and the macros from your preamble. Leanify sends nothing else from your disk. Lean's compiler messages
+notes that apply to it, the macros from your preamble, and the summary of your Lean library if you set
+`leanify.library.summaryFile`. Leanify sends nothing else from your disk. Lean's compiler messages
 on the model's own attempts go back to the model. If your work is confidential, use a local model or
 check your provider's data policy.
 
@@ -79,7 +80,7 @@ check your provider's data policy.
 - **Trust boundary.** On `submit`, Leanify recompiles the code and runs `#print axioms leanify_main`.
   Only Lean's answer can produce *certified* or *refuted*. The code is also scanned for ways to fake a
   proof: extra `axiom`s, `native_decide`, `implemented_by`, metaprogramming, `#exit`, and non-Mathlib
-  imports. A claim that doesn't match Lean's output is sent back to the model to fix. If the model keeps
+  imports (other than your own library, if you configure one). A claim that doesn't match Lean's output is sent back to the model to fix. If the model keeps
   insisting, its claim is downgraded.
 - **Other results** of the paper may be used as axioms in `Leanify.Context`, named after their
   `\label`s. The verdict says which ones were used (for example "certified, assuming 1 other result").
@@ -107,6 +108,35 @@ check your provider's data policy.
 | `leanify.runner.preamble` | shell commands run before Lean in the project, e.g. to put `elan` on `PATH` |
 | `leanify.runner.warmCommand` | optional command run before each compile (e.g. a Mathlib cache warmer) |
 | `leanify.runner.timeoutSeconds` | time limit for one compile |
+| `leanify.library.imports` | modules of your own Lean library the model may import (see below) |
+| `leanify.library.summaryFile` | a Markdown summary of that library, sent with each check |
+
+## Your own Lean library
+
+If your papers build on a Lean library of your own (definitions and theory not in Mathlib), Leanify can
+let the model import it:
+
+1. Build the library in the Lean project of `leanify.runner.projectPath`: either the library's own Lake
+   project, or a project that `require`s it in its lakefile. Run `lake build` there.
+2. Set `leanify.library.imports` to its root module(s), e.g. `["CompleteReducibility"]`. Submodules are
+   included. Anything else outside Mathlib is still refused.
+3. Tell the model what the library contains. It cannot read your files, so write or generate a Markdown
+   summary and set `leanify.library.summaryFile` to it (relative paths start from the `.tex` file's folder):
+   ```
+   node dist/cli.js library-summary path/to/library --roots CompleteReducibility --brief --out lean-library.md
+   ```
+   This lists each module's description, `open` and `variable` lines, and its public definitions,
+   structures and instances with their docstrings. Theorems are listed in full, by name only (`--brief`) or
+   not at all (`--no-theorems`). At most 120,000 characters (about 30,000 tokens) are sent with each check,
+   so for a large library pick the relevant modules with `--roots`, or edit the file by hand: a few lines
+   on conventions and pitfalls help the model more than a long list of lemmas.
+4. Run *Leanify: Test Lean connection*, which also checks that the library imports.
+
+Put these settings in the workspace settings of the papers that use the library. The model is told to use
+the library's definitions when they agree with the paper's. Library theorems are ordinary proved results,
+so a certificate still means "only the standard axioms". If a library theorem depends on `sorry`, a proof
+using it is not certified. Cached certificates are not invalidated when the library changes: use
+**Re-check** after changing a definition the paper relies on.
 
 Mathlib needs several GB of RAM to load. A desktop or server reached over SSH is often nicer than
 compiling on a laptop. SSH mode needs no scp or shared drive: each file travels over the ssh session itself.
@@ -152,7 +182,7 @@ compiling on a laptop. SSH mode needs no scp or shared drive: each file travels 
 ## Command line
 
 The same pipeline runs without VS Code. The configuration goes in `leanify.config.json`, with the same
-shape as the settings: `{"runner": {...}, "agent": {...}, "anthropic": {...}, "openai": {...}, "codex": {...},
+shape as the settings: `{"runner": {...}, "library": {...}, "agent": {...}, "anthropic": {...}, "openai": {...}, "codex": {...},
 "antigravity": {...}}`. API keys come from the environment.
 
 ```
@@ -161,6 +191,7 @@ node dist/cli.js check paper.tex:120 [--provider claude-code|codex|antigravity|a
 node dist/cli.js blueprint paper.tex [--html out.html] [--dot out.dot] [--json]   # status of every result; runs nothing
 node dist/cli.js verify Foo.lean [--claimed certified]     # run the trust-boundary checks on a file
 node dist/cli.js probe Foo.lean h1 h2                      # which hypotheses are redundant
+node dist/cli.js library-summary DIR [--out lib.md] [--roots A,B] [--brief | --no-theorems] [--no-docs]
 ```
 
 ## Development

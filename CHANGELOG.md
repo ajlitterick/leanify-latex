@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Your own Lean library: `leanify.library.imports` lists modules (with their submodules) that the model
+  may import besides Mathlib, for definitions and theory your papers build on. `leanify.library.summaryFile`
+  points to a Markdown summary of the library that is sent with each check; `leanify library-summary`
+  generates one from the library's source (`--brief`, `--no-theorems`, `--roots`). *Test Lean connection*
+  checks that the library imports. Certificates still need only the standard axioms, so a library
+  theorem that depends on `sorry` cannot be used in a certified proof.
 - New providers: the **OpenAI Codex CLI** (`leanify.provider: codex`, uses your ChatGPT plan) and the
   **Google Antigravity CLI** (`antigravity`, the `agy` command, uses your Google account). Like the
   Claude Code CLI, each runs headless with its own tools locked down and only `lean_check` and `submit`

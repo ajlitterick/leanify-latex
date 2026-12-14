@@ -293,6 +293,19 @@
           "order": 41,
           "description": "After a certified proof, recompile with each hypothesis removed to confirm which are unused."
         },
+        "leanify.library.imports": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "order": 45,
+          "markdownDescription": "Modules of your own Lean library (definitions and theory not in Mathlib) that the model may import, e.g. `[\"CompleteReducibility\"]`. Submodules are included. The library must be built in the Lean project of `#leanify.runner.projectPath#` (that project itself, or a `require` in its lakefile). Set this in the workspace settings of the papers that use it."
+        },
+        "leanify.library.summaryFile": {
+          "type": "string",
+          "default": "",
+          "order": 46,
+          "markdownDescription": "A Markdown file describing the library's definitions and main theorems, sent to the model with each check so it knows what to reuse. Relative paths are taken from the `.tex` file's folder; `~` is allowed. Generate one with `node dist/cli.js library-summary <library folder> --out <file>`, and edit it freely."
+        },
         "leanify.runner.mode": {
           "type": "string",
           "enum": [

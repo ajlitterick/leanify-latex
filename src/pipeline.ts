@@ -2,12 +2,13 @@
 
 import * as crypto from "crypto";
 import * as fs from "fs";
+import * as os from "os";
 import * as path from "path";
 import { LeanifyConfig, Secrets, describeAgent } from "./config";
 import { parseTex, envAtLine, envDisplayName, TexDocument, TexEnv } from "./tex/parse";
 import { makeRunner, LeanRunner } from "./lean/runner";
 import { declHeaderSpan, probeUnused, mainBinderNames, stripLeanComments, MAIN, Verdict } from "./lean/verify";
-import { buildTask, buildExploreTask, contextAxioms, notesFor } from "./agent/prompt";
+import { buildTask, buildExploreTask, contextAxioms, notesFor, LibraryContext } from "./agent/prompt";
 import { AgentRun, runBackend } from "./agent/backends";
 import { JobFile, LeanifyResult, Submission, Strengthening } from "./agent/types";
 import { cacheDirFor, contextHash, meaningHash, leanVerified, lookup, statementHash, store } from "./cache";
@@ -73,6 +74,37 @@ export function extractDefinitions(code: string): string {
   return chunks.join("\n\n");
 }
 
+/** Characters of the library summary sent with each check (about 30k tokens). */
+export const MAX_LIBRARY_SUMMARY = 120_000;
+
+/** Where `leanify.library.summaryFile` points: `~` expanded, relative paths from the .tex file's folder. */
+export function resolveSummaryPath(file: string, baseDir: string): string {
+  const f = file.startsWith("~/") || file === "~" ? path.join(os.homedir(), file.slice(1)) : file;
+  return path.resolve(baseDir, f);
+}
+
+/** The author's library as offered to the model, or undefined if none is configured. */
+export function loadLibrary(cfg: LeanifyConfig, baseDir: string, log: (s: string) => void = () => {}): LibraryContext | undefined {
+  const { imports, summaryFile } = cfg.library;
+  if (!imports.length) {
+    if (summaryFile) log("leanify.library.summaryFile is set but leanify.library.imports is empty: the library is not used.");
+    return undefined;
+  }
+  if (!summaryFile) return { imports };
+  const p = resolveSummaryPath(summaryFile, baseDir);
+  let text: string;
+  try { text = fs.readFileSync(p, "utf8"); } catch (e: any) {
+    throw new Error(`Cannot read leanify.library.summaryFile (${p}): ${e?.message ?? e}`);
+  }
+  if (text.length > MAX_LIBRARY_SUMMARY) {
+    log(`The library summary ${p} has ${text.length} characters; only the first ${MAX_LIBRARY_SUMMARY} are sent.`);
+    text = text.slice(0, MAX_LIBRARY_SUMMARY) + "\n[... summary truncated: use #check / #print for the rest]";
+  }
+  return { imports, summary: text.trim() };
+}
+
+const sameImports = (a: string[] | undefined, b: string[]) => JSON.stringify([...(a ?? [])].sort()) === JSON.stringify([...b].sort());
+
 function newJobId(): string {
   const d = new Date();
   const p = (n: number) => String(n).padStart(2, "0");
@@ -121,6 +153,8 @@ export async function runCheck(o: PipelineOptions): Promise<LeanifyResult> {
     if (c.kind === "stale") o.log(`The cached result is out of date (${c.reasons.join("; ")}): checking again.`);
     else if (c.kind === "hit" && !leanVerified(c.result) && c.result.agent !== agentName)
       o.log(`The cached result (${verdictLabel(c.result)}, by ${c.result.agent}) was inconclusive: checking again with ${agentName}.`);
+    else if (c.kind === "hit" && !leanVerified(c.result) && !sameImports(c.result.libraryImports, o.config.library.imports))
+      o.log(`The cached result (${verdictLabel(c.result)}) was inconclusive and the library setting has changed since: checking again.`);
     else if (c.kind === "hit") cached = c.result;
   }
   const needProbe = (r: LeanifyResult) => r.verdict === "certified" && o.config.probeUnusedHypotheses && !r.probed;
@@ -132,6 +166,8 @@ export async function runCheck(o: PipelineOptions): Promise<LeanifyResult> {
 
   const runner = makeRunner(o.config.runner);
   o.log(`Lean runner: ${runner.describe()}`);
+  const library = loadLibrary(o.config, path.dirname(path.resolve(o.texFile)), o.log);
+  if (library) o.log(`Library: ${library.imports.join(", ")}${library.summary ? ` (summary of ${library.summary.length} characters)` : " (no summary)"}`);
   const lv = await leanVersion(runner, JSON.stringify(o.config.runner), o.signal);
   o.log(lv.split("\n").join(" | "));
   const axioms = contextAxioms(doc, target);
@@ -139,7 +175,7 @@ export async function runCheck(o: PipelineOptions): Promise<LeanifyResult> {
   const jobDir = path.join(leanifyDir, "jobs", id);
   fs.mkdirSync(jobDir, { recursive: true });
   ensureGitignore(leanifyDir);
-  const job: JobFile = { id, mode: "main", runner: o.config.runner, contextAxioms: axioms.map((a) => ({ name: a.name, texRef: a.texRef })), maxRejections: 3 };
+  const job: JobFile = { id, mode: "main", runner: o.config.runner, contextAxioms: axioms.map((a) => ({ name: a.name, texRef: a.texRef })), libraryImports: library?.imports, maxRejections: 3 };
   fs.writeFileSync(path.join(jobDir, "job.json"), JSON.stringify(job, null, 2), "utf8");
   o.log(`Job directory: ${jobDir}`);
   const backend = {
@@ -154,7 +190,7 @@ export async function runCheck(o: PipelineOptions): Promise<LeanifyResult> {
     result = { ...cached, jobDir };
     cacheable = true;
   } else {
-    const task = buildTask({ texText: o.texText, texFile: path.basename(o.texFile), doc, target, axioms, leanVersion: lv });
+    const task = buildTask({ texText: o.texText, texFile: path.basename(o.texFile), doc, target, axioms, leanVersion: lv, library });
     const systemPrompt = fs.readFileSync(path.join(o.extensionRoot, "prompts", "system.md"), "utf8");
     o.log(`Model: ${agentName}`);
     const run = await runBackend({ ...backend, job, jobDir, systemPrompt, task });
@@ -173,7 +209,7 @@ export async function runCheck(o: PipelineOptions): Promise<LeanifyResult> {
         id: target.id, kind: target.kind, displayName: envDisplayName(target), label: target.label,
         beginLine: target.beginLine, endLine: target.endLine, proofBeginLine: target.proof?.beginLine, proofEndLine: target.proof?.endLine,
       },
-      contextHash: contextHash(doc, target), meaningHash: meaningHash(doc, target), authorNotes: notesFor(doc, target), agent: agentName, tokens: run.tokens, costUsd: run.costUsd, costIsEstimate: run.costIsEstimate,
+      contextHash: contextHash(doc, target), meaningHash: meaningHash(doc, target), authorNotes: notesFor(doc, target), libraryImports: library?.imports, agent: agentName, tokens: run.tokens, costUsd: run.costUsd, costIsEstimate: run.costIsEstimate,
       timestamp: new Date().toISOString(), seconds: 0,
     };
     if (!sub || !ver) {
@@ -217,7 +253,7 @@ export async function runCheck(o: PipelineOptions): Promise<LeanifyResult> {
     if (names.length) {
       o.log(`Checking which of ${names.length} hypotheses are really needed...`);
       result.unusedHypotheses = await probeUnused(runner, result.leanCode, `${id}_probe`, names, o.signal, o.log, {
-        allowedContext: axioms.map((a) => a.name),
+        allowedContext: axioms.map((a) => a.name), allowedImports: result.libraryImports,
       });
       o.log(result.unusedHypotheses.length ? `Redundant: ${result.unusedHypotheses.join(", ")}` : "All hypotheses are needed.");
     }
@@ -225,13 +261,13 @@ export async function runCheck(o: PipelineOptions): Promise<LeanifyResult> {
   }
   if (needExplore(result) && !o.signal?.aborted) {
     o.log("Looking for stronger versions...");
-    const ejob: JobFile = { ...job, id: `${id}_x`, mode: "explore" };
+    const ejob: JobFile = { ...job, id: `${id}_x`, mode: "explore", libraryImports: result.libraryImports };
     const eDir = path.join(leanifyDir, "jobs", ejob.id);
     fs.mkdirSync(eDir, { recursive: true });
     fs.writeFileSync(path.join(eDir, "job.json"), JSON.stringify(ejob, null, 2), "utf8");
     const erun = await runBackend({
       ...backend, job: ejob, jobDir: eDir, systemPrompt: fs.readFileSync(path.join(o.extensionRoot, "prompts", "explore.md"), "utf8"),
-      task: buildExploreTask({ texText: o.texText, target, leanCode: result.leanCode, backTranslation: result.backTranslation, leanVersion: lv }),
+      task: buildExploreTask({ texText: o.texText, target, leanCode: result.leanCode, backTranslation: result.backTranslation, leanVersion: lv, library }),
     });
     const er = readJsonValidated(path.join(eDir, "result.json"), validateExploreDisk);
     if (er) {

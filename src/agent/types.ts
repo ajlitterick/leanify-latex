@@ -59,6 +59,8 @@ export interface LeanifyResult {
   contextHash?: string;
   /** Hash of the author's notes and in-line definitions; any verdict is out of date when they change. */
   meaningHash?: string;
+  /** Library modules the model was allowed to import (`leanify.library.imports`). */
+  libraryImports?: string[];
   /** The `% leanify:` notes sent with the check. */
   authorNotes?: { line: number; text: string }[];
   probed?: boolean;                        // the unused-hypothesis probe has run
@@ -74,5 +76,7 @@ export interface JobFile {
   mode: "main" | "explore";
   runner: import("../config").RunnerConfig;
   contextAxioms: { name: string; texRef: string }[];
+  /** Modules of the author's own Lean library that submissions may import (besides Mathlib). */
+  libraryImports?: string[];
   maxRejections: number;
 }

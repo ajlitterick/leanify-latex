@@ -4,19 +4,23 @@ import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import { mergeConfig, LeanifyConfig, secretsFromEnv, configProblem, describeAgent, isProviderId, PROVIDER_IDS, OPENAI_PRESETS, OpenAIPresetId } from "./config";
-import { makeRunner, smokeTest } from "./lean/runner";
+import { makeRunner, smokeTest, libraryTest, libraryTestAdvice } from "./lean/runner";
 import { verifyCode, probeUnused, Verdict } from "./lean/verify";
 import { formatDiagnostics } from "./lean/diagnostics";
 import { runCheck, verdictLabel } from "./pipeline";
 import { parseTex } from "./tex/parse";
 import { cacheDirFor } from "./cache";
 import { buildBlueprint, renderBlueprintHtml, renderDot, renderText } from "./blueprint";
+import { summariseLibrary } from "./lean/librarySummary";
 
 const USAGE = `usage:
   leanify check FILE.tex:LINE [--no-cache] [--json]
   leanify blueprint FILE.tex [--html OUT.html] [--dot OUT.dot] [--json]
                                              status of every result from the cache (runs nothing)
-  leanify test-connection
+  leanify test-connection                    also checks that library.imports can be imported
+  leanify library-summary DIR [--out FILE] [--roots A,B] [--brief | --no-theorems] [--no-docs]
+                                             Markdown summary of a Lean library's definitions and
+                                             theorems, for library.summaryFile (runs nothing)
   leanify verify FILE.lean [--claimed certified]
   leanify probe FILE.lean h1 h2 ...          recompile without each hypothesis
 common options:
@@ -35,7 +39,7 @@ function usage(): never {
   process.exit(2);
 }
 
-const VALUE_FLAGS = new Set(["--config", "--provider", "--preset", "--model", "--claimed", "--context", "--html", "--dot"]);
+const VALUE_FLAGS = new Set(["--config", "--provider", "--preset", "--model", "--claimed", "--context", "--html", "--dot", "--out", "--roots"]);
 
 function positionalArgs(args: string[]): string[] {
   const out: string[] = [];
@@ -92,6 +96,17 @@ async function main() {
     else console.log(renderText(bp));
     return;
   }
+  if (cmd === "library-summary") {
+    const dir = positionalArgs(args)[0] ?? usage();
+    if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) { console.error(`not a folder: ${dir}`); process.exit(2); }
+    const roots = opt(args, "--roots")?.split(",").map((s) => s.trim()).filter(Boolean);
+    const { markdown, modules, decls } = summariseLibrary(dir, { theorems: !args.includes("--no-theorems"), docs: !args.includes("--no-docs"), brief: args.includes("--brief"), roots });
+    const out = opt(args, "--out");
+    if (out) fs.writeFileSync(out, markdown, "utf8");
+    else process.stdout.write(markdown);
+    console.error(`${modules} modules, ${decls} declarations, ${markdown.length} characters${out ? `: wrote ${out}` : ""}`);
+    return;
+  }
   const cfg = loadConfig(args);
   const runner = makeRunner(cfg.runner);
   const ac = new AbortController();
@@ -102,7 +117,13 @@ async function main() {
     console.log(await runner.versionInfo());
     const r = await smokeTest(runner, ac.signal);
     console.log(`smoke test: exit ${r.exitCode} in ${r.seconds.toFixed(1)}s\n${formatDiagnostics(r.diagnostics)}`);
-    process.exit(r.exitCode === 0 ? 0 : 1);
+    let ok = r.exitCode === 0;
+    if (ok && cfg.library.imports.length) {
+      const l = await libraryTest(runner, cfg.library.imports, ac.signal);
+      console.log(`${libraryTestAdvice(l, cfg.library.imports)} [${l.seconds.toFixed(1)}s]\n${formatDiagnostics(l.diagnostics)}`);
+      ok = l.exitCode === 0;
+    }
+    process.exit(ok ? 0 : 1);
   }
 
   if (cmd === "verify") {
@@ -111,7 +132,7 @@ async function main() {
     const ctxFlag = opt(args, "--context");
     const allowedContext = ctxFlag !== undefined ? ctxFlag.split(",").map((s) => s.trim()).filter(Boolean) : undefined;
     const out = await verifyCode(runner, fs.readFileSync(file, "utf8"), `LeanifyVerify_${uniqueSuffix()}`, claimed, ac.signal,
-      allowedContext !== undefined ? { allowedContext } : undefined);
+      { ...(allowedContext !== undefined ? { allowedContext } : {}), allowedImports: cfg.library.imports });
     console.log(JSON.stringify({ verdict: out.verdict, axioms: out.axioms, contextUsed: out.contextUsed, issues: out.issues }, null, 2));
     process.exit(out.verdict === claimed ? 0 : 1);
   }
@@ -120,7 +141,8 @@ async function main() {
     const pos = positionalArgs(args);
     const file = pos[0] ?? usage();
     const hyps = pos.slice(1);
-    const red = await probeUnused(runner, fs.readFileSync(file, "utf8"), `LeanifyProbe_${uniqueSuffix()}`, hyps, ac.signal, console.log);
+    const red = await probeUnused(runner, fs.readFileSync(file, "utf8"), `LeanifyProbe_${uniqueSuffix()}`, hyps, ac.signal, console.log,
+      { allowedImports: cfg.library.imports });
     console.log(`redundant: ${red.join(", ") || "none"}`);
     return;
   }

@@ -7,7 +7,7 @@ import { configProblem, describeAgent } from "./config";
 import { parseTex, envAtLine, TexDocument, TexEnv } from "./tex/parse";
 import { dependencyOrder } from "./tex/deps";
 import { runCheck, verdictLabel } from "./pipeline";
-import { makeRunner, smokeTest } from "./lean/runner";
+import { makeRunner, smokeTest, libraryTest, libraryTestAdvice } from "./lean/runner";
 import { formatDiagnostics } from "./lean/diagnostics";
 import { LeanifyResult } from "./agent/types";
 import { cacheDirFor, cacheKey } from "./cache";
@@ -516,8 +516,13 @@ async function testConnection() {
       state.output.appendLine(v);
       const r = await smokeTest(runner);
       state.output.appendLine(`smoke test: exit ${r.exitCode} in ${r.seconds.toFixed(1)}s\n${formatDiagnostics(r.diagnostics)}${r.exitCode ? "\n" + r.output : ""}`);
-      if (r.exitCode === 0) vscode.window.showInformationMessage(`Leanify: Lean works (${v.split("\n")[0]}; ${r.seconds.toFixed(1)}s).`);
-      else vscode.window.showErrorMessage("Leanify: Lean smoke test failed; see the Leanify output.");
+      if (r.exitCode !== 0) { vscode.window.showErrorMessage("Leanify: Lean smoke test failed; see the Leanify output."); return; }
+      if (cfg.library.imports.length) {
+        const l = await libraryTest(runner, cfg.library.imports);
+        state.output.appendLine(`${libraryTestAdvice(l, cfg.library.imports)} [${l.seconds.toFixed(1)}s]\n${formatDiagnostics(l.diagnostics)}${l.exitCode ? "\n" + l.output : ""}`);
+        if (l.exitCode !== 0) { vscode.window.showErrorMessage("Leanify: Lean works, but your library could not be imported; see the Leanify output."); return; }
+      }
+      vscode.window.showInformationMessage(`Leanify: Lean works (${v.split("\n")[0]}; ${r.seconds.toFixed(1)}s)${cfg.library.imports.length ? `, library ${cfg.library.imports.join(", ")} imports` : ""}.`);
     } catch (e: unknown) {
       state.output.appendLine(e instanceof Error ? e.message : String(e));
       vscode.window.showErrorMessage("Leanify: could not reach Lean; see the Leanify output.");

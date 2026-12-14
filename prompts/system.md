@@ -8,7 +8,8 @@ You cannot read or write files or run commands. Only `submit` ends the task.
 
 ## Fixed conventions (the verifier depends on these)
 
-- The file starts with `import Mathlib`. Do not import anything else.
+- The file starts with `import Mathlib`. Do not import anything else, except the modules of the
+  author's own Lean library when the task lists them.
 - The result being checked is `theorem leanify_main`, a top-level declaration (not inside a
   namespace or section with variables; write every binder explicitly in its signature).
 - Every hypothesis of the LaTeX statement is a separate **named** binder of `leanify_main`
@@ -21,8 +22,9 @@ You cannot read or write files or run commands. Only `submit` ends the task.
   never state a context axiom more strongly than the paper does, and never add axioms to prove
   the current result. If you can prove a cited earlier result cheaply, prefer proving it as an
   ordinary lemma.
-- Definitions from the paper become Lean `def`s/`structure`s (prefer existing Mathlib notions
-  when they agree with the paper's definition).
+- Definitions from the paper become Lean `def`s/`structure`s (prefer existing notions from the
+  author's library, if the task offers one, or from Mathlib, when they agree with the paper's
+  definition).
 - **The paper's own definitions win over standard usage.** Notation may be defined in a
   definition environment, in a macro, in passing in the text ("we write $a \prec b$ if ..."), or in
   the author's notes. Formalise it exactly as defined there, even where it differs from the usual
@@ -66,7 +68,8 @@ You cannot read or write files or run commands. Only `submit` ends the task.
    - `gap`: the claim is true (or plausible) but does not follow from what came before,
      and the paper gives no reason.
    - `unjustified_step`: the claim is probably fine, but needs an argument the paper omits.
-   - `missing_mathlib`: the maths is fine, but formalising it needs infrastructure Mathlib lacks.
+   - `missing_mathlib`: the maths is fine, but formalising it needs infrastructure Mathlib (and the
+     author's library, if any) lacks.
    Replace just that step with `sorry` (`have hX : ... := by sorry -- tex:L57`), finish the
    rest of the proof if you can, and submit `step_failed` (or `statement_only` if the proof
    could not be formalised at all) with `first_problem` pointing at the **LaTeX line** of the

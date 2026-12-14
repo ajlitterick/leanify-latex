@@ -49,6 +49,19 @@ export function smokeTest(runner: LeanRunner, signal?: AbortSignal): Promise<Che
   return runner.check("import Mathlib\n\nexample : (2 : ℕ) + 2 = 4 := by norm_num\n#check Nat.Prime\n", name, signal);
 }
 
+/** Check that the author's library modules can be imported in the project (they must be built there). */
+export function libraryTest(runner: LeanRunner, imports: string[], signal?: AbortSignal): Promise<CheckResult> {
+  const name = `LeanifyLibrary_${crypto.randomBytes(3).toString("hex")}`;
+  return runner.check(`import Mathlib\n${imports.map((m) => `import ${m}`).join("\n")}\n`, name, signal);
+}
+
+/** Explain a failed library import: usually the library is not built in the runner's project. */
+export function libraryTestAdvice(r: CheckResult, imports: string[]): string {
+  return r.exitCode === 0 ? `library imports OK (${imports.join(", ")})`
+    : `library imports FAILED (${imports.join(", ")}). Build the library in the Lean project (\`lake build\` there, ` +
+      `with the library as the project itself or as a \`require\` in its lakefile), and check the module names.`;
+}
+
 /** Module-safe file name: letters, digits, underscore; must start with a capital letter. */
 export function safeModuleName(name: string): string {
   let s = name.replace(/[^A-Za-z0-9_]/g, "_");

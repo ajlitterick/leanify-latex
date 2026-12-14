@@ -72,5 +72,6 @@ export function validateCachedResult(raw: unknown): LeanifyResult | undefined {
   if (raw.authorNotes !== undefined) {
     if (!Array.isArray(raw.authorNotes) || !raw.authorNotes.every((n) => isObj(n) && isNum(n.line) && isStr(n.text))) return undefined;
   }
+  if (raw.libraryImports !== undefined && !isStrArr(raw.libraryImports)) return undefined;
   return raw as unknown as LeanifyResult;
 }

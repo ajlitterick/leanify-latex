@@ -23,6 +23,10 @@ export function getConfig(): LeanifyConfig {
   };
   return {
     runner,
+    library: {
+      imports: c.get<string[]>("library.imports", d.library.imports).map((m) => m.trim()).filter(Boolean),
+      summaryFile: c.get("library.summaryFile", d.library.summaryFile),
+    },
     agent: {
       provider: c.get<ProviderId>("provider", d.agent.provider),
       timeoutMinutes: c.get("agent.timeoutMinutes", d.agent.timeoutMinutes),

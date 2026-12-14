@@ -23,6 +23,16 @@ describe("staticCheck", () => {
     expect(issues("import Mathlib\ntheorem other : True := trivial\n")[0]).toMatch(/no `theorem leanify_main`/);
   });
 
+  it("allows the author's library imports, with their submodules, only when configured", () => {
+    const code = "import Mathlib\nimport MyLib.Groups\n" + MAIN_OK.slice(15);
+    expect(issues(code)[0]).toMatch(/non-library module MyLib.Groups/);
+    expect(staticCheck(code, { allowedImports: ["MyLib"] })).toEqual([]);
+    expect(staticCheck(code, { allowedImports: ["MyLib.Groups"] })).toEqual([]);
+    // prefix only at a module boundary, and other modules stay forbidden
+    expect(staticCheck("import Mathlib\nimport MyLibEvil\n" + MAIN_OK.slice(15), { allowedImports: ["MyLib"] })[0].message).toMatch(/MyLibEvil.*allowed: Mathlib and MyLib/);
+    expect(staticCheck("import Mathlib\nimport Other\n" + MAIN_OK.slice(15), { allowedImports: ["MyLib"] }).length).toBe(1);
+  });
+
   it("allows axioms only inside Leanify.Context", () => {
     const ok = "import Mathlib\nnamespace Leanify.Context\naxiom lem_a (n : ℕ) : n = n\nend Leanify.Context\n" + MAIN_OK.slice(15);
     expect(issues(ok)).toEqual([]);

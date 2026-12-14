@@ -21,7 +21,7 @@ export const TOOL_SPECS: ToolSpec[] = [
   {
     name: "lean_check",
     description:
-      "Compile a complete Lean 4 file (it must start with `import Mathlib`) in a project with Mathlib, " +
+      "Compile a complete Lean 4 file (it must start with `import Mathlib`, plus any library imports the task allows) in a project with Mathlib, " +
       "and return Lean's errors, warnings and info messages (including output of #check, #print axioms, exact?, etc.). " +
       "Line numbers refer to the file you sent. Use this as often as needed.",
     inputSchema: {
@@ -167,7 +167,7 @@ export class ToolHost {
     const head = r.timedOut ? "TIMEOUT" : r.exitCode === 0
       ? (sorries ? `OK but ${sorries} declaration(s) use sorry` : "OK (no errors)")
       : `FAILED: ${errs.length} error(s)`;
-    const statics = staticCheck(code).filter((s) => !/no `theorem/.test(s.message));
+    const statics = staticCheck(code, { allowedImports: this.job.libraryImports }).filter((s) => !/no `theorem/.test(s.message));
     const warn = statics.length ? `\nNote - these will be rejected at submit:\n${statics.map((s) => `  line ${s.line}: ${s.message}`).join("\n")}` : "";
     const other = r.diagnostics.length === 0 && r.exitCode !== 0 ? `\n${r.output.slice(0, 2000)}` : "";
     return { text: `${head} [${r.seconds.toFixed(1)}s]\n${formatDiagnostics(r.diagnostics, 40)}${other}${warn}`, isError: false };
@@ -178,9 +178,10 @@ export class ToolHost {
     const code = s.lean_code;
     const subNum = ++this.submitCount;
     const allowedContext = this.job.contextAxioms.map((a) => a.name);
+    const allowedImports = this.job.libraryImports;
     if (this.job.mode === "explore") {
       const keys = (s.strengthenings ?? []).map((x) => x.lean_name).filter((k): k is string => !!k);
-      const v = await verifyStrengthenings(this.runner, code, `${this.job.id}_explore_${subNum}`, keys, this.signal, { allowedContext });
+      const v = await verifyStrengthenings(this.runner, code, `${this.job.id}_explore_${subNum}`, keys, this.signal, { allowedContext, allowedImports });
       fs.writeFileSync(path.join(this.jobDir, "result.json"),
         JSON.stringify({ submission: s, strengtheningOk: Object.fromEntries(v.ok) }, null, 2), "utf8");
       const failed = keys.filter((k) => !v.ok.get(k));
@@ -191,7 +192,7 @@ export class ToolHost {
     }
 
     const claimed = s.verdict as Verdict;
-    const out = await verifyCode(this.runner, code, `${this.job.id}_final_${subNum}`, claimed, this.signal, { allowedContext });
+    const out = await verifyCode(this.runner, code, `${this.job.id}_final_${subNum}`, claimed, this.signal, { allowedContext, allowedImports });
     this.log(`submit: claimed ${claimed}, Lean says ${out.verdict}; issues: ${out.issues.join(" | ")}`);
     const mismatch = out.verdict === "rejected" ||
       ((claimed === "certified" || claimed === "refuted") && out.verdict !== claimed);

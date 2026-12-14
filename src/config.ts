@@ -63,8 +63,19 @@ export interface OpenAIConfig {
   maxTokens: number;          // 0 = don't send
 }
 
+/**
+ * A Lean library of the author's own (definitions and theory not in Mathlib) that submissions may
+ * import. It must be built in the runner's Lean project (a `require` in its lakefile, or the project
+ * itself), so that `import <module>` works there.
+ */
+export interface LibraryConfig {
+  imports: string[];          // modules (and their submodules) a submission may import, e.g. ["CompleteReducibility"]
+  summaryFile: string;        // markdown summary of the library sent to the model ("" = none); see `leanify library-summary`
+}
+
 export interface LeanifyConfig {
   runner: RunnerConfig;
+  library: LibraryConfig;
   agent: AgentConfig;
   claudeCode: ClaudeCodeConfig;
   codex: CodexConfig;
@@ -112,6 +123,7 @@ export const defaultRunner: RunnerConfig = {
 
 export const defaultConfig: LeanifyConfig = {
   runner: defaultRunner,
+  library: { imports: [], summaryFile: "" },
   agent: { provider: "claude-code", timeoutMinutes: 30, maxTurns: 60 },
   claudeCode: { executable: "claude", model: "", maxBudgetUsd: 0 },
   codex: { executable: "codex", model: "", reasoningEffort: "" },
@@ -132,6 +144,7 @@ const strArrOr = (v: unknown, d: string[]) => (Array.isArray(v) && v.every((x) =
 export function mergeConfig(partial: unknown): LeanifyConfig {
   const p = isPlainObj(partial) ? partial : {};
   const r = isPlainObj(p.runner) ? p.runner : {};
+  const lib = isPlainObj(p.library) ? p.library : {};
   const a = isPlainObj(p.agent) ? p.agent : {};
   const cc = isPlainObj(p.claudeCode) ? p.claudeCode : {};
   const cx = isPlainObj(p.codex) ? p.codex : {};
@@ -156,6 +169,10 @@ export function mergeConfig(partial: unknown): LeanifyConfig {
       lakeExecutable: strOr(r.lakeExecutable, d.runner.lakeExecutable),
       timeoutSeconds: Math.max(1, numOr(r.timeoutSeconds, d.runner.timeoutSeconds)),
       keepFiles: boolOr(r.keepFiles, d.runner.keepFiles),
+    },
+    library: {
+      imports: strArrOr(lib.imports, d.library.imports).map((m) => m.trim()).filter(Boolean),
+      summaryFile: strOr(lib.summaryFile, d.library.summaryFile),
     },
     agent: {
       provider,
@@ -224,6 +241,8 @@ export interface ConfigProblem {
 export function configProblem(c: LeanifyConfig, s: Secrets): ConfigProblem | undefined {
   if (!c.runner.projectPath) return { area: "runner", message: "Set `leanify.runner.projectPath` to a Lean project that depends on Mathlib." };
   if (c.runner.mode === "ssh" && !c.runner.host) return { area: "runner", message: "Set `leanify.runner.host` for ssh mode." };
+  const badImport = c.library.imports.map(libraryImportProblem).find(Boolean);
+  if (badImport) return { area: "runner", message: badImport };
   if (c.agent.provider === "openai") {
     const preset = OPENAI_PRESETS[c.openai.preset];
     if (!preset) return { area: "provider", message: `Unknown leanify.openai.preset "${c.openai.preset}".` };
@@ -231,5 +250,19 @@ export function configProblem(c: LeanifyConfig, s: Secrets): ConfigProblem | und
     if (!(c.openai.baseUrl || preset.baseUrl)) return { area: "provider", message: "Set `leanify.openai.baseUrl` for a custom OpenAI-compatible server." };
     if (preset.needsKey && !s.openaiApiKey) return { area: "provider", message: `No API key for ${preset.label}. Run "Leanify: Choose model provider" (or set ${preset.keyEnv}).` };
   }
+  return undefined;
+}
+
+/** Lean module names, as written after `import`. */
+const MODULE_NAME = /^[A-Za-z_][\w']*(\.[A-Za-z_][\w']*)*$/;
+
+/**
+ * Why a `library.imports` entry is unusable, or undefined. Leanify compiles its own files as top-level
+ * modules named `J<date>_...` and `Leanify...`; an entry covering those would let a submission import
+ * another of Leanify's files, so they are refused.
+ */
+export function libraryImportProblem(m: string): string | undefined {
+  if (!MODULE_NAME.test(m)) return `leanify.library.imports: "${m}" is not a Lean module name.`;
+  if (/^(J\d|Leanify)/.test(m)) return `leanify.library.imports: "${m}" is reserved for Leanify's own files.`;
   return undefined;
 }
