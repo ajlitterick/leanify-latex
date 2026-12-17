@@ -113,7 +113,7 @@ describe("notes and the cache", () => {
     const d2 = parseTex(t2);
     const c = lookup(d, d2, d2.byLabel.get("lem:warm")!);
     expect(c.kind).toBe("stale");
-    if (c.kind === "stale") expect(c.reasons.join()).toMatch(/notes or the notation/);
+    if (c.kind === "stale") expect(c.reasons.join()).toMatch(/your notes, the notation/);
     expect(lookup(d, d2, d2.byLabel.get("lem:two")!).kind).toBe("hit");
   });
 

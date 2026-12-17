@@ -103,6 +103,13 @@ describe("Lean output parsing", () => {
     expect(diagnostics.map((d) => [d.line, d.severity, d.message])).toEqual([[3, "error", "bad\nmore detail"], [9, "warning", "declaration uses `sorry`"]]);
   });
   it("parses axiom-free declarations", () => expect(parseAxioms("'x' does not depend on any axioms").get("x")).toEqual([]));
+  it("parses an axiom list that Lean wrapped over several lines", () => {
+    const msg = "'leanify_main' depends on axioms: [propext,\n Classical.choice,\n Quot.sound,\n Leanify.Context.lem_LeviWeyl,\n Leanify.Context.lem_vgfacts]";
+    expect(parseAxioms(msg).get("leanify_main")).toEqual(["propext", "Classical.choice", "Quot.sound", "Leanify.Context.lem_LeviWeyl", "Leanify.Context.lem_vgfacts"]);
+    const two = msg + "\n'other' depends on axioms: [propext]";
+    expect(parseAxioms(two).get("other")).toEqual(["propext"]);
+    expect(parseAxioms("'y' depends on axioms: [propext,\n no closing bracket").has("y")).toBe(false);
+  });
   it("extracts the definitions a statement depends on", () => {
     const code = "import Mathlib\n\n/-- doc -/\ndef S (n : ℕ) : ℕ :=\n  ∑ i ∈ Finset.range n, (2 * i + 1)\n\ntheorem leanify_main (n : ℕ) : S n = n ^ 2 := by\n  sorry\n";
     expect(extractDefinitions(code)).toBe("def S (n : ℕ) : ℕ :=\n  ∑ i ∈ Finset.range n, (2 * i + 1)");
@@ -199,6 +206,11 @@ describe("verifyCode verdicts (trust boundary)", () => {
   it("never upgrades a partial claim beyond what Lean shows, but accepts a complete proof", async () => {
     expect((await v([ax("leanify_main", "sorryAx")], "statement_only")).verdict).toBe("statement_only");
     expect((await v([ax("leanify_main", "propext")], "step_failed")).verdict).toBe("certified");
+  });
+  it("does not certify a stand-in that the submission itself calls unformalisable", async () => {
+    const r = await v([ax("leanify_main", "propext")], "unformalisable");
+    expect(r.verdict).toBe("unformalisable");
+    expect(r.issues.join()).toMatch(/stand-in/);
   });
   it("rejects injected strengthening names and unlisted context axioms in verifyStrengthenings", async () => {
     let seen = "";

@@ -10,7 +10,7 @@ import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import { TexDocument, TexEnv, shortHash } from "./tex/parse";
-import { contextAxioms, contextDefinitions, definitionalProse, notesFor } from "./agent/prompt";
+import { citedMaterial, contextAxioms, contextDefinitions, definitionalProse, notesFor } from "./agent/prompt";
 import { LeanifyResult } from "./agent/types";
 import { validateCachedResult } from "./util/validate";
 
@@ -39,7 +39,23 @@ export function contextHash(doc: TexDocument, target: TexEnv): string {
  * certificate: it may now certify the wrong reading) is out of date.
  */
 export function meaningHash(doc: TexDocument, target: TexEnv): string {
-  return shortHash(JSON.stringify([notesFor(doc, target).map((n) => norm(n.text)), definitionalProse(doc, target).map((b) => norm(b.lines.join(" ")))]));
+  const parts: unknown[] = [notesFor(doc, target).map((n) => norm(n.text)), definitionalProse(doc, target).map((b) => norm(b.lines.join(" ")))];
+  // Cited tables/equations are part of the statement's meaning. Added only when present, so that the
+  // hashes of results citing none are unchanged.
+  const cited = citedMaterial(doc, target);
+  if (cited.length) parts.push(cited.map((b) => norm(b.body)));
+  return shortHash(JSON.stringify(parts));
+}
+
+/**
+ * Results stored by earlier versions of Leanify were certified whenever leanify_main compiled without sorry,
+ * even when the submission said the result could not be formalised (so leanify_main was a stand-in,
+ * e.g. `True`). Such entries are read back as unformalisable.
+ */
+export function demoteStandIn(r: LeanifyResult): LeanifyResult {
+  if (r.verdict !== "certified" || r.claimedVerdict !== "unformalisable") return r;
+  return { ...r, verdict: "unformalisable", contextUsed: [], deps: [],
+    issues: [...r.issues, "Lean proved leanify_main, but the submission said the result could not be formalised, so leanify_main is a stand-in and nothing is certified"] };
 }
 
 /** Certificates and counterexamples are facts checked by Lean; other verdicts depend on the model and its context. */
@@ -56,8 +72,9 @@ export function lookup(cacheDir: string, doc: TexDocument, target: TexEnv, opts:
   const file = path.join(cacheDir, cacheKey(doc, target) + ".json");
   let raw: unknown;
   try { raw = JSON.parse(fs.readFileSync(file, "utf8")); } catch { return { kind: "miss" }; }
-  const r = validateCachedResult(raw);
-  if (!r) return { kind: "miss" };
+  const v = validateCachedResult(raw);
+  if (!v) return { kind: "miss" };
+  const r = demoteStandIn(v);
   const reasons: string[] = [];
   for (const d of r.deps ?? []) {
     const e = doc.envs.find((x) => x.id === d.id);
@@ -69,7 +86,7 @@ export function lookup(cacheDir: string, doc: TexDocument, target: TexEnv, opts:
   if (r.meaningHash === undefined)
     reasons.push("it was checked by an older Leanify that did not read the paper's text or your notes");
   else if (r.meaningHash !== meaningHash(doc, target))
-    reasons.push("your notes or the notation defined in the text changed");
+    reasons.push("your notes, the notation defined in the text, or a table or equation it cites changed");
   if (opts.leanVersion && r.leanVersion !== opts.leanVersion) reasons.push("the Lean/Mathlib version changed");
   const result = remap(r, target);
   return reasons.length ? { kind: "stale", result, reasons } : { kind: "hit", result };

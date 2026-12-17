@@ -50,7 +50,14 @@ export interface TexDocument {
   byLabel: Map<string, TexEnv>;
   prose: ProseBlock[];
   globalNotes: Note[];     // notes in the preamble, `% leanify(all): ...`, or above a definition
+  labelled: Map<string, LabelledBlock>; // labels outside theorem-like environments and proofs (tables, figures, equations)
 }
+
+/** A labelled environment that is not a theorem-like environment or proof, e.g. a table or a displayed equation. */
+export interface LabelledBlock { label: string; kind: string; beginLine: number; endLine: number; body: string }
+
+/** Environments too large to send as a whole when a label inside them is cited. */
+const MAX_LABELLED_LINES = 300;
 
 /** `% leanify: text`, `% leanify(all): text`, `% leanify-disputed: text` (case-insensitive). */
 const NOTE_RE = /^%+\s*leanify(-disputed|\s*\(\s*(?:all|global)\s*\))?\s*:\s*(.*)$/i;
@@ -106,10 +113,10 @@ function topLevelLabel(body: string): string | undefined {
   return undefined;
 }
 
-/** Labels cited in `text`: \ref, \cref, \Cref, \autoref, \nameref, \vref, \uses (comma lists allowed). */
+/** Labels cited in `text`: \ref, \eqref, \cref, \Cref, \autoref, \nameref, \vref, \uses (comma lists allowed). */
 export function extractRefs(text: string): string[] {
   const out: string[] = [];
-  const re = /\\(?:ref|cref|Cref|crefrange|autoref|Autoref|nameref|vref|Vref|cpageref|uses)\*?\s*\{([^}]*)\}/g;
+  const re = /\\(?:ref|eqref|cref|Cref|crefrange|autoref|Autoref|nameref|vref|Vref|cpageref|uses)\*?\s*\{([^}]*)\}/g;
   for (const m of text.matchAll(re)) for (const r of m[1].split(",")) { const t = r.trim(); if (t && !out.includes(t)) out.push(t); }
   return out;
 }
@@ -144,6 +151,7 @@ export function parseTex(text: string): TexDocument {
   // Proofs are collected separately and attributed afterwards.
   const envs: TexEnv[] = [];
   const proofs: { beginLine: number; endLine: number; title?: string; body: string }[] = [];
+  const others: { kind: string; beginLine: number; endLine: number }[] = [];
   const beginEndRe = /\\(begin|end)\s*\{([^}]+)\}/g;
   const stack: { name: string; line: number; col: number }[] = [];
   for (let li = 0; li < lines.length; li++) {
@@ -174,6 +182,8 @@ export function parseTex(text: string): TexDocument {
         });
       } else if (base === "proof") {
         proofs.push({ beginLine: open.line + 1, endLine: li + 1, title, body: body.trim() });
+      } else if (base !== "document") {
+        others.push({ kind: name, beginLine: open.line + 1, endLine: li + 1 });
       }
     }
   }
@@ -201,7 +211,8 @@ export function parseTex(text: string): TexDocument {
 
   const globalNotes = attributeNotes(rawLines, envs, bodyStart);
   const prose = proseBlocks(lines, envs, proofs, bodyStart, bodyEnd);
-  return { macros, envs, orphanProofs, theoremKinds, byLabel, prose, globalNotes };
+  const labelled = labelledBlocks(lines, envs, proofs, others, byLabel);
+  return { macros, envs, orphanProofs, theoremKinds, byLabel, prose, globalNotes, labelled };
 }
 
 /**
@@ -237,6 +248,33 @@ function attributeNotes(rawLines: string[], envs: TexEnv[], bodyStart: number): 
 }
 
 const countLines = (s: string) => s.split("\n").length;
+
+/**
+ * Labels outside theorem-like environments and proofs, each with the innermost environment around it
+ * (a table, figure, equation, ...), so that a result citing "Table~\ref{tab:x}" can be sent the table.
+ * Labels with no enclosing environment (sections) or in a very large one are skipped.
+ */
+function labelledBlocks(
+  lines: string[], envs: TexEnv[], proofs: { beginLine: number; endLine: number }[],
+  others: { kind: string; beginLine: number; endLine: number }[], byLabel: Map<string, TexEnv>,
+): Map<string, LabelledBlock> {
+  const res = new Map<string, LabelledBlock>();
+  const inside = (l: number, s: { beginLine: number; endLine: number }) => l >= s.beginLine && l <= s.endLine;
+  const labelRe = /\\label\s*\{([^}]+)\}/g;
+  for (let li = 0; li < lines.length; li++) {
+    const l = li + 1;
+    for (const m of lines[li].matchAll(labelRe)) {
+      const label = m[1].trim();
+      if (!label || byLabel.has(label) || res.has(label)) continue;
+      if (envs.some((e) => inside(l, e)) || proofs.some((p) => inside(l, p))) continue;
+      const around = others.filter((o) => inside(l, o)).sort((a, b) => (a.endLine - a.beginLine) - (b.endLine - b.beginLine))[0];
+      if (!around || around.endLine - around.beginLine + 1 > MAX_LABELLED_LINES) continue;
+      res.set(label, { label, kind: around.kind, beginLine: around.beginLine, endLine: around.endLine,
+        body: lines.slice(around.beginLine - 1, around.endLine).join("\n") });
+    }
+  }
+  return res;
+}
 
 /** Paragraphs of the body outside theorem-like environments and proofs. */
 function proseBlocks(

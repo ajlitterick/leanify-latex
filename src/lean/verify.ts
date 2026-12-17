@@ -313,6 +313,13 @@ export async function verifyCode(
   else if (cexAxioms && !cexAxioms.includes("sorryAx") && okAxioms(cexAxioms)) {
     verdict = "refuted";
     contextUsed = cexAxioms.filter((a) => isAllowedContext(a));
+  } else if (!usesSorry && okAxioms(axioms) && claimed === "unformalisable") {
+    // Lean proves leanify_main, but the submission says the paper's result could not be stated, so
+    // leanify_main is a stand-in (a placeholder such as `True`, one step of the proof, a substitute).
+    // Proving a stand-in certifies nothing about the paper. (A modest step_failed / statement_only
+    // claim with a complete proof of a faithful statement is still upgraded below.)
+    verdict = "unformalisable";
+    issues.push(`Lean proves ${MAIN} without sorry, but the submission says the result could not be formalised, so ${MAIN} is a stand-in and nothing is certified`);
   } else if (!usesSorry && okAxioms(axioms)) verdict = "certified";
   else if (claimed === "certified" || claimed === "refuted") {
     verdict = "step_failed";

@@ -1,5 +1,5 @@
-import { Note, ProseBlock, TexDocument, TexEnv, envDisplayName, leanNameFromLabel, numbered } from "../tex/parse";
-import { availableContext } from "../tex/deps";
+import { LabelledBlock, Note, ProseBlock, TexDocument, TexEnv, envDisplayName, leanNameFromLabel, numbered } from "../tex/parse";
+import { availableContext, leadInRefs } from "../tex/deps";
 
 export interface ContextAxiom { name: string; texRef: string; env: TexEnv }
 
@@ -22,7 +22,7 @@ export function axiomName(e: TexEnv): string {
  */
 export function contextAxioms(doc: TexDocument, target: TexEnv): ContextAxiom[] {
   const { results } = availableContext(doc, target);
-  const cited = new Set([...target.refs, ...(target.proof?.refs ?? [])]);
+  const cited = new Set([...target.refs, ...(target.proof?.refs ?? []), ...leadInRefs(doc, target)]);
   const keep = results.filter((e, i) => (e.label && cited.has(e.label)) || i >= results.length - MAX_RESULTS);
   const used = new Set<string>();
   return keep.map((e) => {
@@ -79,6 +79,32 @@ function renderProse(b: ProseBlock): string {
     out.push(`L${b.beginLine + i}: ${t}`);
   }
   return out.join("\n");
+}
+
+const MAX_CITED = 20000;     // characters of cited tables, figures and equations sent with a check
+const MAX_CITED_BLOCK = 12000;
+
+/**
+ * Tables, figures, displayed equations etc. (labelled environments outside theorem-like ones and
+ * proofs) that the statement or its proof cites, in order of first citation, within a budget.
+ */
+export function citedMaterial(doc: TexDocument, target: TexEnv): LabelledBlock[] {
+  const out: LabelledBlock[] = [];
+  let used = 0;
+  for (const r of [...target.refs, ...(target.proof?.refs ?? [])]) {
+    const b = doc.labelled.get(r);
+    if (!b || out.some((o) => o.beginLine === b.beginLine)) continue;
+    const len = Math.min(b.body.length, MAX_CITED_BLOCK);
+    if (used + len > MAX_CITED) continue;
+    used += len;
+    out.push(b);
+  }
+  return out;
+}
+
+function renderCited(texText: string, b: LabelledBlock): string {
+  const all = numbered(texText, b.beginLine, b.endLine);
+  return all.length > MAX_CITED_BLOCK ? all.slice(0, MAX_CITED_BLOCK) + "\n[...truncated]" : all;
 }
 
 /** Notes from the author that apply to `target`: paper-wide ones first. */
@@ -148,6 +174,13 @@ export function buildTask(opts: {
     parts.push(`## Other results of the paper that the proof may cite\n\nIf (and only if) the proof uses one of these, state it as an axiom with the given name ` +
       `inside \`namespace Leanify.Context\`, faithfully. (Results that themselves depend on the result being checked are not listed: using them would be circular.)\n\n` +
       axioms.map((a) => `- \`Leanify.Context.${a.name}\`: ${a.texRef} (line ${a.env.beginLine})\n\`\`\`latex\n${clip(a.env.body)}\n\`\`\``).join("\n"));
+  }
+
+  const cited = citedMaterial(doc, target);
+  if (cited.length) {
+    parts.push(`## Tables, equations and figures that the result or its proof cites\n\nThese are part of what the result says ` +
+      `(for example, "as in Table~\\ref{...}" makes the table's rows part of the statement): formalise them as such.\n\n` +
+      cited.map((b) => `\\label{${b.label}} (${b.kind}, lines ${b.beginLine}-${b.endLine}):\n\`\`\`latex\n${renderCited(texText, b)}\n\`\`\``).join("\n\n"));
   }
 
   parts.push(`## The result to check (source lines numbered as in the file)\n\n\`\`\`latex\n${numbered(texText, target.beginLine, target.endLine)}\n\`\`\``);

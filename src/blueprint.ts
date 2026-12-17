@@ -68,7 +68,7 @@ export function buildBlueprint(
     if (x && (c.kind === "miss" || Date.parse(x.timestamp) > Date.parse(c.result.timestamp))) {
       const remapped = remap(x, e);
       c = x.meaningHash !== undefined && x.meaningHash !== meaningHash(doc, e)
-        ? { kind: "stale", result: remapped, reasons: ["your notes or the notation defined in the text changed"] }
+        ? { kind: "stale", result: remapped, reasons: ["your notes, the notation defined in the text, or a table or equation it cites changed"] }
         : { kind: "hit", result: remapped };
     }
     looked.set(e.id, c);

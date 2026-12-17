@@ -1,7 +1,7 @@
 // Declared dependencies between the results of a paper (from \ref/\cref/\uses in statements and
 // proofs), and the context a proof may use without circular reasoning.
 
-import { TexDocument, TexEnv } from "./parse";
+import { TexDocument, TexEnv, extractRefs } from "./parse";
 
 export interface DepEdge { from: string; to: string; via: "statement" | "proof" }
 
@@ -40,7 +40,22 @@ export function dependents(doc: TexDocument, target: TexEnv): Set<TexEnv> {
 }
 
 /**
+ * For a result stated without a proof environment, the labels cited in the paragraph directly before
+ * it (only blank lines in between). Papers often justify such a result there ("Theorem~\ref{x} allows
+ * ... the results are as follows."), so those results may be cited by the check.
+ */
+export function leadInRefs(doc: TexDocument, target: TexEnv): string[] {
+  if (target.proof) return [];
+  const prev = [...doc.prose].reverse().find((b) => b.endLine < target.beginLine);
+  if (!prev) return [];
+  const between = doc.envs.some((e) => e !== target && e.beginLine > prev.endLine && e.beginLine < target.beginLine);
+  if (between) return [];
+  return extractRefs(prev.lines.join("\n")).filter((r) => r !== target.label);
+}
+
+/**
  * What the proof of `target` may rely on:
+ *  - (a result with no proof environment also "cites" what the paragraph just before it cites);
  *  - results/definitions appearing before the proof (for a proof given later in the paper, this
  *    includes the preliminary results stated in between), plus anything the proof cites explicitly,
  *    wherever it is;
@@ -51,7 +66,7 @@ export function dependents(doc: TexDocument, target: TexEnv): Set<TexEnv> {
  */
 export function availableContext(doc: TexDocument, target: TexEnv): { results: TexEnv[]; definitions: TexEnv[]; excluded: TexEnv[] } {
   const anchor = target.proof?.deferred ? target.proof.beginLine : target.beginLine;
-  const cited = new Set([...target.refs, ...(target.proof?.refs ?? [])]);
+  const cited = new Set([...target.refs, ...(target.proof?.refs ?? []), ...leadInRefs(doc, target)]);
   const isCited = (e: TexEnv) => e.label !== undefined && cited.has(e.label);
   const circular = dependents(doc, target);
   // Results proved after this point, and everything that relies on them (e.g. a corollary stated

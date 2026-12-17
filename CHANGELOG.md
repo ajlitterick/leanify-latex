@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **Fix: stand-in statements were certified.** When the model reported a result as unformalisable but
+  submitted a placeholder `leanify_main` (e.g. `True`, or one step of the proof) that compiled without
+  `sorry`, the verdict was upgraded to certified. Such submissions are now unformalisable, and results
+  cached this way by earlier versions are read back as unformalisable. A modest `step_failed` /
+  `statement_only` claim with a complete proof of a faithful statement is still upgraded.
+- **Fix: axiom lists that Lean wraps over several lines** (`[propext,\n Classical.choice, ...]`, common
+  once several earlier results are cited) were not read, so a valid proof was rejected with "could not
+  read the axioms of leanify_main".
+- Tables, figures and displayed equations that a result or its proof cites (`\ref`, `\eqref`, ...) are
+  sent with the check, so "the subgroups are as in Table~\ref{...}" can be formalised. They count as
+  part of the result's meaning: editing a cited table marks the result out of date.
+- A result stated without a proof environment may cite what the paragraph directly before it cites
+  (e.g. "Theorem~\ref{x} allows ... the results are as follows."), including a theorem whose proof
+  comes later in the paper.
+
 - Your own Lean library: `leanify.library.imports` lists modules (with their submodules) that the model
   may import besides Mathlib, for definitions and theory your papers build on. `leanify.library.summaryFile`
   points to a Markdown summary of the library that is sent with each check; `leanify library-summary`

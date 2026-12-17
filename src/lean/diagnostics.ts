@@ -55,11 +55,20 @@ export function parseLeanOutput(out: string, fileHint?: string): { diagnostics: 
   return { diagnostics, other };
 }
 
-/** Extract `'name' depends on axioms: [a, b]` / `'name' does not depend on any axioms` (whole lines only). */
+/** Extract `'name' depends on axioms: [a, b]` / `'name' does not depend on any axioms` (whole lines only).
+ *  Lean wraps a long axiom list over several lines (`[propext,\n Classical.choice,\n ...]`), so a line that opens
+ *  such a list without closing it is joined with the following lines up to the closing `]`. */
 export function parseAxioms(out: string): Map<string, string[]> {
   const res = new Map<string, string[]>();
-  for (const raw of out.split(/\r?\n/)) {
-    const line = raw.trim();
+  const lines = out.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    let line = lines[i].trim();
+    if (/^'[^']+' depends on axioms: \[[^\]]*$/.test(line)) {
+      let j = i + 1;
+      while (j < lines.length && j - i <= 500 && !line.includes("]")) line += " " + lines[j++].trim();
+      if (/\]$/.test(line)) i = j - 1;
+      else line = lines[i].trim();
+    }
     const m = /^'([^']+)' depends on axioms: \[([^\]]*)\]$/.exec(line);
     if (m) {
       const list = m[2].split(",").map((s) => s.trim()).filter(Boolean);
