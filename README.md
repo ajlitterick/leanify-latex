@@ -168,6 +168,15 @@ compiling on a laptop. SSH mode needs no scp or shared drive: each file travels 
   actually used; dashed ones are only cited in the text. Click a result to jump to it. Buttons check a
   single result, everything unchecked (in dependency order, after a confirmation), or just what a result
   still assumes. *Export HTML* writes a standalone page you can share.
+- **Sharing with coauthors** (`leanify share`, command line): writes a folder, and optionally a zip, for
+  people who do not use Leanify. It holds the blueprint (HTML, Graphviz `.dot`, and a one-page graph PDF
+  if Graphviz is installed), one Lean file per checked result and a README explaining the statuses.
+  Each Lean file starts with a header in plain mathematics: the status, the results it assumes, the Lean
+  statement read back into mathematics, the formalisation notes and where each hypothesis comes from.
+  `--rename-import Dev.Lib=Pub.Lib` rewrites imports (e.g. from your library's development name to its
+  published one), and `--check-project DIR` compiles every file with `lake env lean` in that Lake project,
+  so you know the files work for others before sending them. No Lean file is written for results that
+  could not be formalised.
 - **Cache.** Results are kept in `.leanify/cache/` next to the `.tex` file and reappear when you reopen
   it. A result is reused as long as its own statement and proof, the macros and the definitions are
   unchanged: editing elsewhere, or adding lines, does not invalidate it. If the statement of a result its
@@ -189,6 +198,7 @@ shape as the settings: `{"runner": {...}, "library": {...}, "agent": {...}, "ant
 node dist/cli.js test-connection
 node dist/cli.js check paper.tex:120 [--provider claude-code|codex|antigravity|anthropic|openai] [--preset gemini] [--model M] [--no-cache] [--json]
 node dist/cli.js blueprint paper.tex [--html out.html] [--dot out.dot] [--json]   # status of every result; runs nothing
+node dist/cli.js share paper.tex --out DIR [--zip out.zip] [--rename-import FROM=TO] [--library-url URL] [--check-project LAKEDIR [--jobs N]]
 node dist/cli.js verify Foo.lean [--claimed certified]     # run the trust-boundary checks on a file
 node dist/cli.js probe Foo.lean h1 h2                      # which hypotheses are redundant
 node dist/cli.js library-summary DIR [--out lib.md] [--roots A,B] [--brief | --no-theorems] [--no-docs]

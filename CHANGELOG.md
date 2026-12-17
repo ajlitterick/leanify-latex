@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `leanify share paper.tex --out DIR [--zip out.zip]`: a folder for coauthors who do not use Leanify,
+  with the blueprint, one Lean file per checked result (with a plain-mathematics header: status,
+  assumed results, back-translation, formalisation notes, hypotheses), an index and a README.
+  `--rename-import FROM=TO` rewrites imports; `--check-project DIR` compiles every file there first.
+- The blueprint page now prints the whole dependency graph (scaled to the page), not just the part
+  visible in its scrolling window, and starts the results table on a new page.
 - **Fix: stand-in statements were certified.** When the model reported a result as unformalisable but
   submitted a placeholder `leanify_main` (e.g. `True`, or one step of the proof) that compiled without
   `sorry`, the verdict was upgraded to certified. Such submissions are now unformalisable, and results

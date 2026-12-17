@@ -12,11 +12,17 @@ import { parseTex } from "./tex/parse";
 import { cacheDirFor } from "./cache";
 import { buildBlueprint, renderBlueprintHtml, renderDot, renderText } from "./blueprint";
 import { summariseLibrary } from "./lean/librarySummary";
+import { writeShare, compileShared, zipFolder } from "./share";
 
 const USAGE = `usage:
   leanify check FILE.tex:LINE [--no-cache] [--json]
   leanify blueprint FILE.tex [--html OUT.html] [--dot OUT.dot] [--json]
                                              status of every result from the cache (runs nothing)
+  leanify share FILE.tex --out DIR [--zip OUT.zip] [--rename-import FROM=TO ...] [--library-url URL]
+                [--check-project LAKEDIR [--jobs N]]
+                                             a folder for coauthors: blueprint, one Lean file per result
+                                             with a plain-mathematics header, index and README (runs
+                                             nothing, unless --check-project compiles the files there)
   leanify test-connection                    also checks that library.imports can be imported
   leanify library-summary DIR [--out FILE] [--roots A,B] [--brief | --no-theorems] [--no-docs]
                                              Markdown summary of a Lean library's definitions and
@@ -39,7 +45,7 @@ function usage(): never {
   process.exit(2);
 }
 
-const VALUE_FLAGS = new Set(["--config", "--provider", "--preset", "--model", "--claimed", "--context", "--html", "--dot", "--out", "--roots"]);
+const VALUE_FLAGS = new Set(["--config", "--provider", "--preset", "--model", "--claimed", "--context", "--html", "--dot", "--out", "--roots", "--zip", "--rename-import", "--library-url", "--check-project", "--jobs"]);
 
 function positionalArgs(args: string[]): string[] {
   const out: string[] = [];
@@ -56,6 +62,12 @@ const uniqueSuffix = () => crypto.randomBytes(3).toString("hex");
 function opt(args: string[], name: string): string | undefined {
   const i = args.indexOf(name);
   return i >= 0 ? args[i + 1] : undefined;
+}
+
+function optAll(args: string[], name: string): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length - 1; i++) if (args[i] === name) out.push(args[i + 1]);
+  return out;
 }
 
 function loadConfig(args: string[]): LeanifyConfig {
@@ -95,6 +107,40 @@ async function main() {
     if (args.includes("--json")) console.log(JSON.stringify({ ...bp, nodes: bp.nodes.map(({ result, ...n }) => ({ ...n, verdict: result?.verdict })) }, null, 2));
     else console.log(renderText(bp));
     return;
+  }
+  if (cmd === "share") {
+    const texFile = path.resolve(positionalArgs(args)[0] ?? usage());
+    const out = opt(args, "--out") ?? usage();
+    const renameImports = optAll(args, "--rename-import").map((r): [string, string] => {
+      const m = /^([^=\s]+)=([^=\s]+)$/.exec(r);
+      if (!m) { console.error(`--rename-import expects FROM=TO, got "${r}"`); process.exit(2); }
+      return [m[1], m[2]];
+    });
+    const doc = parseTex(fs.readFileSync(texFile, "utf8"));
+    const bp = buildBlueprint(doc, path.basename(texFile), cacheDirFor(path.dirname(texFile)));
+    const libraryUrl = opt(args, "--library-url");
+    let s;
+    try { s = writeShare(bp, texFile, out, { renameImports, ...(libraryUrl ? { libraryUrl } : {}) }); }
+    catch (e) { console.error(String(e instanceof Error ? e.message : e)); process.exit(1); }
+    console.error(`wrote ${out}: blueprint, ${s.leanFiles.length} Lean files, README${s.graphPdf ? ", graph PDF" : " (install Graphviz for a one-page graph PDF)"}`);
+    let failed = 0;
+    const project = opt(args, "--check-project");
+    if (project) {
+      const jobs = Number(opt(args, "--jobs") ?? 4);
+      console.error(`compiling ${s.leanFiles.length} files in ${project} (${jobs} at a time)...`);
+      for (const c of await compileShared(s.leanFiles, project, jobs)) {
+        const extra = (c.axioms ?? []).filter((a) => !["propext", "Classical.choice", "Quot.sound", "sorryAx"].includes(a));
+        if (!c.ok) failed++;
+        console.log(`${c.ok ? "OK  " : "FAIL"} ${path.basename(c.file)}${c.sorry ? "  (uses sorry)" : ""}${extra.length ? `  assumes: ${extra.join(", ")}` : ""}`);
+        if (!c.ok) console.log(c.log.split("\n").filter((l) => /error/.test(l)).slice(0, 5).map((l) => "     " + l).join("\n"));
+      }
+    }
+    const zip = opt(args, "--zip");
+    if (zip) {
+      try { zipFolder(out, zip); console.error(`wrote ${zip}`); }
+      catch (e) { console.error(String(e instanceof Error ? e.message : e)); process.exit(1); }
+    }
+    process.exit(failed ? 1 : 0);
   }
   if (cmd === "library-summary") {
     const dir = positionalArgs(args)[0] ?? usage();

@@ -313,6 +313,14 @@ table { border-collapse: collapse; margin-top: 14px; width: 100%; font-size: .92
 button { font: inherit; padding: 2px 10px; margin-right: 4px; color: var(--vscode-button-foreground, #fff); background: var(--vscode-button-background, #0b62c4); border: none; border-radius: 3px; cursor: pointer; }
 button.secondary { color: var(--vscode-button-secondaryForeground, #222); background: var(--vscode-button-secondaryBackground, #ddd); }
 .toolbar { margin: 6px 0; }
+@media print {
+  body { padding: 0; color: #222; background: #fff; }
+  #wrap { overflow: visible; max-height: none; border: none; }
+  #graph { width: 100%; height: auto; max-height: 92vh; }
+  .toolbar, button { display: none; }
+  table { break-before: page; }
+  tr { break-inside: avoid; }
+}
 </style></head><body>
 <h1>Blueprint: ${bp.file}</h1>
 <div>${summary.value ? summary : html`<span class="muted">No theorem-like environments found.</span>`}</div>
