@@ -27,6 +27,30 @@ describe("parseTex", () => {
     expect(defs[0].label).toBe("def:odd-sum");
   });
 
+  it("treats hypotheses, assumptions and conditions as context, by name or by heading", () => {
+    const t = [
+      "\\newtheorem{theorem}{Theorem}",
+      "\\newtheorem{hypothesis}[theorem]{Hypothesis}",
+      "\\newtheorem{ass}[theorem]{Assumption}",
+      "\\newtheorem{cond}{Condition}",
+      "\\newtheorem{sh}{Standing Hypotheses}",
+      "\\newtheorem{hyplemma}{Lemma}",
+      "\\begin{document}",
+      "\\begin{hypothesis} \\label{np} We say $G$ \\emph{satisfies the normaliser property} if $H < N_P(H)$. \\end{hypothesis}",
+      "\\begin{ass} \\label{a} $p$ is a prime. \\end{ass}",
+      "\\begin{cond} \\label{c} $G$ is finite. \\end{cond}",
+      "\\begin{sh} \\label{s} $k$ is algebraically closed. \\end{sh}",
+      "\\begin{hyplemma} \\label{l} $1 = 1$. \\end{hyplemma}",
+      "\\begin{theorem} \\label{t} Under Hypothesis~\\ref{np}, $2 = 2$. \\end{theorem}",
+      "\\end{document}",
+    ].join("\n");
+    const d = parseTex(t);
+    const role = (l: string) => d.envs.find((e) => e.label === l)?.role;
+    expect(["np", "a", "c", "s"].map(role)).toEqual(["definition", "definition", "definition", "definition"]);
+    expect(role("l")).toBe("result");
+    expect(role("t")).toBe("result");
+  });
+
   it("collects preamble macros", () => {
     expect(doc.macros).toContain("\\newcommand{\\N}{\\mathbb{N}}");
     expect(doc.macros.some((m) => m.includes("DeclareMathOperator"))).toBe(true);

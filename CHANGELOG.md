@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Hypothesis, assumption, condition, setting and standing-hypothesis environments are now context, like
+  definitions, instead of results to check. Previously `\begin{hypothesis}We say $G$ satisfies ... if
+  ...\end{hypothesis}` was sent to the model as something to prove.
 - `leanify share paper.tex --out DIR [--zip out.zip]`: a folder for coauthors who do not use Leanify,
   with the blueprint, one Lean file per checked result (with a plain-mathematics header: status,
   assumed results, back-translation, formalisation notes, hypotheses), an index and a README.

@@ -348,8 +348,16 @@ function attributeProofs(
   return orphans;
 }
 
+/**
+ * Environments that are context, never something to prove. Besides definitions and notation this
+ * includes hypotheses, assumptions and conditions: each either names a property ("we say G satisfies
+ * the normaliser property if ...") or states a standing assumption ("p is a prime throughout").
+ */
+const DEFINITION_KINDS = /^(def|defn|definition|notation|setup|setting|convention|standing|hyp|hypothesis|hypotheses|assumption|assumptions|condition|conditions)$/i;
+const DEFINITION_DISPLAYS = /^(definitions?|notations?|conventions?|settings?|hypothes[ie]s|assumptions?|conditions?|standing (?:hypothes[ie]s|assumptions?))$/i;
+
 function isDefinitionKind(kind: string, display: string): boolean {
-  return /^(def|defn|definition|notation|setup|convention)$/i.test(kind) || /^(definition|notation|convention)s?$/i.test(display);
+  return DEFINITION_KINDS.test(kind) || DEFINITION_DISPLAYS.test(display.trim());
 }
 
 function sliceBetween(lines: string[], l0: number, c0: number, l1: number, c1: number): string {

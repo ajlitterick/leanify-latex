@@ -148,6 +148,10 @@ compiling on a laptop. SSH mode needs no scp or shared drive: each file travels 
 - Problems panel: the first failing step, redundant hypotheses, and verified strengthenings.
 - Gutter icons: green means fully certified; amber means certified assuming unchecked results, out of
   date, or a problem; red means false or could not be formalised.
+- **Definitions are never checked.** Environments named or headed definition, notation, convention,
+  setting, hypothesis, assumption or condition (e.g. `\newtheorem{hypothesis}{Hypothesis}`) are
+  context: they are shown to the model when a result cites them, and appear in the blueprint as
+  definitions. Every other theorem-like environment is a result to check.
 - **When Leanify gets it wrong.** Leanify sees the result and its proof, the macros, definition
   environments, the other results, and the running text just before the result (plus earlier
   paragraphs that look like they define notation, such as "we write $a \prec b$ if ..."). If it still
