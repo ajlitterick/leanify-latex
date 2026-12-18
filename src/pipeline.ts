@@ -8,10 +8,10 @@ import { LeanifyConfig, Secrets, describeAgent } from "./config";
 import { parseTex, envAtLine, envDisplayName, TexDocument, TexEnv } from "./tex/parse";
 import { makeRunner, LeanRunner } from "./lean/runner";
 import { declHeaderSpan, probeUnused, mainBinderNames, stripLeanComments, MAIN, Verdict } from "./lean/verify";
-import { buildTask, buildExploreTask, contextAxioms, notesFor, LibraryContext } from "./agent/prompt";
+import { buildTask, buildExploreTask, contextAxioms, notesFor, LibraryContext, MAX_HEAD_START } from "./agent/prompt";
 import { AgentRun, runBackend } from "./agent/backends";
 import { JobFile, LeanifyResult, Submission, Strengthening } from "./agent/types";
-import { cacheDirFor, contextHash, meaningHash, leanVerified, lookup, statementHash, store } from "./cache";
+import { cacheDirFor, contextHash, meaningHash, leanVerified, lookup, previousCertificate, statementHash, store } from "./cache";
 import { validateExploreDisk, validateSubmission, validateVerification } from "./util/validate";
 import { AuthError, CancelledError } from "./util/errors";
 
@@ -29,6 +29,7 @@ export interface PipelineOptions {
   log: (s: string) => void;
   signal?: AbortSignal;
   useCache?: boolean;
+  headStart?: boolean;         // offer the last certificate of an earlier version as a starting point (default true)
 }
 
 const versionCache = new Map<string, string>();
@@ -190,7 +191,12 @@ export async function runCheck(o: PipelineOptions): Promise<LeanifyResult> {
     result = { ...cached, jobDir };
     cacheable = true;
   } else {
-    const task = buildTask({ texText: o.texText, texFile: path.basename(o.texFile), doc, target, axioms, leanVersion: lv, library });
+    const prev = o.headStart !== false ? previousCertificate(cacheDir, doc, target) : undefined;
+    const headStart = prev && prev.leanCode.length <= MAX_HEAD_START
+      ? { leanCode: prev.leanCode, timestamp: prev.timestamp, contextUsed: prev.contextUsed.map((c) => c.axiom) } : undefined;
+    if (headStart) o.log(`Head start: the Lean proof certified on ${prev!.timestamp.slice(0, 10)} for an earlier version of this result.`);
+    else if (prev) o.log(`An earlier certificate exists but is too long to offer as a head start (${prev.leanCode.length} characters).`);
+    const task = buildTask({ texText: o.texText, texFile: path.basename(o.texFile), doc, target, axioms, leanVersion: lv, library, headStart });
     const systemPrompt = fs.readFileSync(path.join(o.extensionRoot, "prompts", "system.md"), "utf8");
     o.log(`Model: ${agentName}`);
     const run = await runBackend({ ...backend, job, jobDir, systemPrompt, task });
@@ -210,7 +216,7 @@ export async function runCheck(o: PipelineOptions): Promise<LeanifyResult> {
         beginLine: target.beginLine, endLine: target.endLine, proofBeginLine: target.proof?.beginLine, proofEndLine: target.proof?.endLine,
       },
       contextHash: contextHash(doc, target), meaningHash: meaningHash(doc, target), authorNotes: notesFor(doc, target), libraryImports: library?.imports, agent: agentName, tokens: run.tokens, costUsd: run.costUsd, costIsEstimate: run.costIsEstimate,
-      timestamp: new Date().toISOString(), seconds: 0,
+      timestamp: new Date().toISOString(), seconds: 0, headStartFrom: headStart?.timestamp,
     };
     if (!sub || !ver) {
       // The agent never got a submission accepted: report what we have (not cached).

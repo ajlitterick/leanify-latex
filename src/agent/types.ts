@@ -55,6 +55,8 @@ export interface LeanifyResult {
   costIsEstimate?: boolean;
   jobDir: string;
   fromCache?: boolean;
+  /** Timestamp of the earlier certificate offered to the model as a head start, if one was. */
+  headStartFrom?: string;
   /** Hash of the results offered as context; an inconclusive verdict is redone when they change. */
   contextHash?: string;
   /** Hash of the author's notes and in-line definitions; any verdict is out of date when they change. */

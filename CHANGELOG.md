@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Head start for rechecks.** When a previously certified result is out of date or its text changed,
+  the last certified Lean proof of it is offered to the model as a starting point (verified from
+  scratch as usual; recorded as `headStartFrom` in the result). Rechecks after edits are cheaper and no
+  longer lose a working proof route to a less lucky run. `leanify check --no-head-start` turns it off.
 - Hypothesis, assumption, condition, setting and standing-hypothesis environments are now context, like
   definitions, instead of results to check. Previously `\begin{hypothesis}We say $G$ satisfies ... if
   ...\end{hypothesis}` was sent to the model as something to prove.

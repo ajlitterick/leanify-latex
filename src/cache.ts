@@ -92,6 +92,29 @@ export function lookup(cacheDir: string, doc: TexDocument, target: TexEnv, opts:
   return reasons.length ? { kind: "stale", result, reasons } : { kind: "hit", result };
 }
 
+/**
+ * The most recent certificate for an earlier version of `target` (same id, i.e. same label), if any:
+ * offered to the model as a head start when the result has to be checked again. Entries whose
+ * statement and proof text are unchanged come first (only the context moved); otherwise the newest.
+ */
+export function previousCertificate(cacheDir: string, doc: TexDocument, target: TexEnv): LeanifyResult | undefined {
+  let files: string[];
+  try { files = fs.readdirSync(cacheDir).filter((f) => f.endsWith(".json")); } catch { return undefined; }
+  let best: { r: LeanifyResult; score: string } | undefined;
+  for (const f of files) {
+    let raw: unknown;
+    try { raw = JSON.parse(fs.readFileSync(path.join(cacheDir, f), "utf8")); } catch { continue; }
+    const v = validateCachedResult(raw);
+    if (!v || v.env.id !== target.id) continue;
+    const r = demoteStandIn(v);
+    if (r.verdict !== "certified" || !r.leanCode.trim()) continue;
+    const sameText = f === cacheKey(doc, target) + ".json" ? "1" : "0";
+    const score = sameText + r.timestamp;
+    if (!best || score > best.score) best = { r, score };
+  }
+  return best?.r;
+}
+
 export function store(cacheDir: string, doc: TexDocument, target: TexEnv, r: LeanifyResult) {
   fs.mkdirSync(cacheDir, { recursive: true });
   const dest = path.join(cacheDir, cacheKey(doc, target) + ".json");

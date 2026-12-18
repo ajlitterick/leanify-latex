@@ -187,6 +187,11 @@ compiling on a laptop. SSH mode needs no scp or shared drive: each file travels 
   Lean proof used changes, it is marked **out of date**. Certificates and counterexamples are reused
   whichever model found them; an inconclusive verdict is redone with a different model, or when the
   results available to the proof change.
+- **Head start.** When a result that was certified before has to be checked again (you edited it, its
+  surroundings, or a result it cites), the model is given the last Lean proof certified for it as a
+  starting point. It still has to match the current text, and the new submission is verified from
+  scratch; the head start only saves work, and keeps a working route (e.g. one that avoids a step the
+  paper justifies only by a citation) from being lost. `--no-head-start` turns it off.
 - `.leanify/jobs/<id>/` keeps the prompt, every Lean attempt and the final result (a `.gitignore` is
   created for you).
 - Cost: for API providers, token counts (and a cost estimate for Claude models) are shown in the result

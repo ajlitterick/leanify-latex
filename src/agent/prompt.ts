@@ -134,10 +134,16 @@ export function librarySection(lib?: LibraryContext): string {
       `\n\nNo summary of the library is available: explore it with \`#check\`, \`#print\` and \`open ... in #check\`.`);
 }
 
+/** A Lean proof certified for an earlier version of the result, offered as a starting point. */
+export interface HeadStart { leanCode: string; timestamp: string; contextUsed: string[] }
+
+export const MAX_HEAD_START = 60000;   // characters; a longer proof is not sent (truncated Lean is useless)
+
 export function buildTask(opts: {
   texText: string; texFile: string; doc: TexDocument; target: TexEnv; axioms: ContextAxiom[]; leanVersion: string; library?: LibraryContext;
+  headStart?: HeadStart;
 }): string {
-  const { texText, texFile, doc, target, axioms, leanVersion, library } = opts;
+  const { texText, texFile, doc, target, axioms, leanVersion, library, headStart } = opts;
   const parts: string[] = [];
   const p = target.proof;
   parts.push(`# Task\n\nCheck ${envDisplayName(target)} from \`${texFile}\`` +
@@ -185,6 +191,17 @@ export function buildTask(opts: {
 
   parts.push(`## The result to check (source lines numbered as in the file)\n\n\`\`\`latex\n${numbered(texText, target.beginLine, target.endLine)}\n\`\`\``);
   if (p) parts.push(`## Its proof${p.deferred ? " (given later in the paper)" : ""}\n\n\`\`\`latex\n${numbered(texText, p.beginLine, p.endLine)}\n\`\`\``);
+  if (headStart && headStart.leanCode.length <= MAX_HEAD_START) {
+    const used = headStart.contextUsed.length ? ` It assumed ${headStart.contextUsed.map((a) => `\`${a}\``).join(", ")}; ` +
+      `use a context axiom only if it is still offered above, under the name given there.` : ` It assumed no other result of the paper.`;
+    parts.push(`## Head start: a Lean proof certified for an earlier version of this result\n\n` +
+      `On ${headStart.timestamp.slice(0, 10)} Lean accepted the proof below, with no \`sorry\`, for an earlier version of the paper. ` +
+      `Since then the result's wording, its proof, the surrounding text or the results it may cite have changed.${used} ` +
+      `Start from it: check that its statement still says exactly what the result says now, adapt it to the current text, ` +
+      `and reuse what still applies. Where it justified a step differently from the paper, you may keep that justification if the rules allow it (the author's argument is fine but the step needs another reason), and say so in the summary. ` +
+      `It is not evidence that the current text is right, and your submission is verified from scratch as usual. ` +
+      `If the current text no longer fits this proof, ignore it.\n\n\`\`\`lean\n${headStart.leanCode}\n\`\`\``);
+  }
   parts.push(`Use the line numbers above (L<n>) in \`-- tex:L<n>\` comments and in first_problem.tex_line. ` +
     `When finished, call \`submit\`.`);
   return parts.join("\n\n");

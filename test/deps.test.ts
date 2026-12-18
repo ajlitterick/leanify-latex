@@ -5,7 +5,7 @@ import * as path from "path";
 import { parseTex, envAtLine, extractRefs, TexDocument } from "../src/tex/parse";
 import { availableContext, dependencyOrder, dependents } from "../src/tex/deps";
 import { contextAxioms, buildTask } from "../src/agent/prompt";
-import { cacheKey, lookup, store, statementHash, contextHash, meaningHash } from "../src/cache";
+import { cacheKey, lookup, store, statementHash, contextHash, meaningHash, previousCertificate } from "../src/cache";
 import { buildBlueprint, renderBlueprintHtml, renderDot, renderText } from "../src/blueprint";
 import { LeanifyResult } from "../src/agent/types";
 import { Verdict } from "../src/lean/verify";
@@ -222,5 +222,43 @@ describe("blueprint", () => {
     expect(renderBlueprintHtml(bp, { interactive: true, cspSource: "x", nonce: "n" })).toContain("acquireVsCodeApi()");
     expect(renderDot(bp)).toMatch(/"lem:mult" -> "thm:main"/);
     expect(renderText(bp)).toMatch(/not checked/);
+  });
+});
+
+describe("head start from an earlier certificate", () => {
+  const dir = () => fs.mkdtempSync(path.join(os.tmpdir(), "leanify-head-"));
+  const doc = parseTex(text);
+  const main = doc.byLabel.get("thm:main")!;
+  const edited = parseTex(text.replace("the rest is Euclid--Euler", "the rest is due to Euler"));
+  const main2 = edited.byLabel.get("thm:main")!;
+
+  it("finds the newest certificate of an earlier version of the same result, and nothing else", () => {
+    const d = dir();
+    store(d, doc, main, fakeResult(doc, "thm:main", "certified", [], { leanCode: "theorem old : True := trivial", timestamp: "2026-01-01T00:00:00Z" }));
+    store(d, doc, doc.byLabel.get("lem:mult")!, fakeResult(doc, "lem:mult", "certified", [], { leanCode: "other", timestamp: "2026-03-01T00:00:00Z" }));
+    expect(lookup(d, edited, main2).kind).toBe("miss");
+    expect(previousCertificate(d, edited, main2)?.leanCode).toBe("theorem old : True := trivial");
+    // a later inconclusive verdict for the edited text does not hide the certificate
+    store(d, edited, main2, fakeResult(edited, "thm:main", "step_failed", [], { leanCode: "sorry", timestamp: "2026-02-01T00:00:00Z" }));
+    expect(previousCertificate(d, edited, main2)?.timestamp).toBe("2026-01-01T00:00:00Z");
+  });
+
+  it("ignores stand-ins and finds nothing for a result never certified", () => {
+    const d = dir();
+    store(d, doc, main, fakeResult(doc, "thm:main", "certified", [], { leanCode: "x", claimedVerdict: "unformalisable" }));
+    expect(previousCertificate(d, edited, main2)).toBeUndefined();
+    expect(previousCertificate(path.join(d, "nope"), edited, main2)).toBeUndefined();
+  });
+
+  it("puts the earlier proof in the task, with what it assumed", () => {
+    const task = (h?: { leanCode: string; timestamp: string; contextUsed: string[] }) =>
+      buildTask({ texText: text, texFile: "forward.tex", doc, target: main, axioms: contextAxioms(doc, main), leanVersion: "v", headStart: h });
+    const t = task({ leanCode: "theorem leanify_main : 1 = 1 := rfl", timestamp: "2026-01-01T00:00:00Z", contextUsed: ["Leanify.Context.lem_mult"] });
+    expect(t).toContain("## Head start");
+    expect(t).toContain("theorem leanify_main : 1 = 1 := rfl");
+    expect(t).toContain("`Leanify.Context.lem_mult`");
+    expect(t.indexOf("## Head start")).toBeGreaterThan(t.indexOf("## Its proof"));
+    expect(task()).not.toContain("Head start");
+    expect(task({ leanCode: "x".repeat(70000), timestamp: "2026-01-01T00:00:00Z", contextUsed: [] })).not.toContain("Head start");
   });
 });

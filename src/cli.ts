@@ -15,7 +15,7 @@ import { summariseLibrary } from "./lean/librarySummary";
 import { writeShare, compileShared, zipFolder } from "./share";
 
 const USAGE = `usage:
-  leanify check FILE.tex:LINE [--no-cache] [--json]
+  leanify check FILE.tex:LINE [--no-cache] [--no-head-start] [--json]
   leanify blueprint FILE.tex [--html OUT.html] [--dot OUT.dot] [--json]
                                              status of every result from the cache (runs nothing)
   leanify share FILE.tex --out DIR [--zip OUT.zip] [--rename-import FROM=TO ...] [--library-url URL]
@@ -204,7 +204,7 @@ async function main() {
     const result = await runCheck({
       texText: fs.readFileSync(texFile, "utf8"), texFile, line: +m[2], config: cfg, secrets,
       workDir: path.dirname(texFile), extensionRoot: path.resolve(__dirname, ".."), nodeExecutable: process.execPath,
-      log: (s) => console.error(`[leanify] ${s}`), signal: ac.signal, useCache: !args.includes("--no-cache"),
+      log: (s) => console.error(`[leanify] ${s}`), signal: ac.signal, useCache: !args.includes("--no-cache"), headStart: !args.includes("--no-head-start"),
     });
     if (args.includes("--json")) { console.log(JSON.stringify(result, null, 2)); return; }
     console.log(`\n== ${result.env.displayName}: ${verdictLabel(result)}${result.fromCache ? " (cached)" : ""}`);
