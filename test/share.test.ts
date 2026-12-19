@@ -3,7 +3,8 @@ vi.mock("vscode", () => ({}));
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { applyImportRenames, shareFileName, shareLeanFile, writeShare } from "../src/share";
+import { applyImportRenames, shareFileName, shareLeanFile, writeShare, shareProjectFrom, shareLakefile, lakeNames } from "../src/share";
+import { spawnSync } from "child_process";
 import { renderBlueprintHtml, Blueprint, BpNode, NodeStatus } from "../src/blueprint";
 
 const result = (over: Record<string, unknown> = {}) => ({
@@ -78,6 +79,31 @@ describe("leanify share", () => {
     expect(fs.existsSync(path.join(dir, "blueprint.dot"))).toBe(true);
     expect(s.leanFiles).toHaveLength(1);
     expect(() => writeShare(bp, "/x/paper.tex", dir)).toThrow(/not empty/);
+  });
+
+  it("pins the shared lean/ folder to the checking project's library commit and toolchain", () => {
+    const lib = fs.mkdtempSync(path.join(os.tmpdir(), "lfy-lib-"));
+    fs.writeFileSync(path.join(lib, "lean-toolchain"), "leanprover/lean4:v9.9.9\n");
+    fs.writeFileSync(path.join(lib, "lakefile.toml"), 'name = "myLib"\nversion = "0.1.0"\n\n[[require]]\nname = "mathlib"\nscope = "leanprover-community"\n\n[[lean_lib]]\nname = "MyLib"\n');
+    const g = (...a: string[]) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...a], { cwd: lib, encoding: "utf8" });
+    g("init", "-q"); g("add", "."); g("commit", "-qm", "init");
+    const rev = g("rev-parse", "HEAD").stdout.trim();
+    const p = shareProjectFrom(lib, "https://example.invalid/my-lib");
+    expect(p.toolchain).toBe("leanprover/lean4:v9.9.9");
+    expect(p.library).toEqual({ name: "myLib", url: "https://example.invalid/my-lib", rev, libs: ["MyLib"] });
+    expect(p.warnings.join(" ")).toMatch(/not on any remote branch/);
+    expect(shareLakefile(p)).toContain(`name = "myLib"\ngit = "https://example.invalid/my-lib"\nrev = "${rev}"`);
+
+    const bp: Blueprint = { file: "paper.tex", nodes: [node()], edges: [], counts: counts({ fully_certified: 1 }) };
+    const dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "lfy-share-")), "out");
+    writeShare(bp, "/x/paper.tex", dir, { libraryUrl: p.library!.url, project: p });
+    expect(fs.readFileSync(path.join(dir, "lean", "lean-toolchain"), "utf8")).toBe("leanprover/lean4:v9.9.9\n");
+    expect(fs.existsSync(path.join(dir, "lean", "lakefile.toml"))).toBe(true);
+    const readme = fs.readFileSync(path.join(dir, "README.md"), "utf8");
+    expect(readme).toContain("lake exe cache get");
+    expect(readme).toContain("lake build MyLib");
+    expect(readme).toContain(rev.slice(0, 7));
+    expect(lakeNames(lib)).toEqual({ name: "myLib", libs: ["MyLib"] });
   });
 
   it("prints the whole graph rather than the scrolled window", () => {

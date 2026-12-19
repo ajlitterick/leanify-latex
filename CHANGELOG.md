@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `leanify share` now makes the shared `lean/` folder a Lake project (`lakefile.toml`, `lean-toolchain`)
+  pinned to the versions in `--check-project`: the library from `--library-url` at the checked-out
+  commit, or Mathlib at the project's version. The README gives the steps to build and open it in VS
+  Code, and describes the new statuses. `--no-lake-project` turns this off.
 - **Blueprint statuses for outside dependencies.** Two new problem kinds, `cited_literature` and
   `computation`, and three new blueprint statuses: *resting on cited literature*, *resting on a computer
   calculation* and *beyond Mathlib and the library* (from `missing_mathlib`). "Problem found" now means

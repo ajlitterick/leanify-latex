@@ -13,6 +13,102 @@ export interface ShareOptions {
   renameImports?: [string, string][];
   /** A URL for the Lean library the proofs import, mentioned in the README. */
   libraryUrl?: string;
+  /** Make `lean/` a Lake project pinned to these versions, so it builds and opens in an editor. */
+  project?: ShareProject;
+}
+
+/** The versions a shared `lean/` folder is pinned to: those of the project the files were checked in. */
+export interface ShareProject {
+  toolchain: string;                                                    // e.g. leanprover/lean4:v4.37.0-rc1
+  library?: { name: string; url: string; rev: string; libs: string[] }; // the library the files import
+  mathlib?: { rev: string; inputRev?: string };                         // when there is no library
+  warnings: string[];                                                   // e.g. the library commit is not pushed
+}
+
+const git = (cwd: string, ...args: string[]) => {
+  const r = spawnSync("git", args, { cwd, encoding: "utf8" });
+  return r.status === 0 ? r.stdout.trim() : undefined;
+};
+
+/** Package and library names from a Lake file (lakefile.toml or lakefile.lean). */
+export function lakeNames(dir: string): { name?: string; libs: string[] } {
+  const toml = path.join(dir, "lakefile.toml"), lean = path.join(dir, "lakefile.lean");
+  const unq = (s: string) => s.replace(/^«|»$/g, "");
+  if (fs.existsSync(toml)) {
+    const t = fs.readFileSync(toml, "utf8");
+    const top = t.split(/^\s*\[/m)[0];
+    const name = /^\s*name\s*=\s*"([^"]+)"/m.exec(top)?.[1];
+    const libs = [...t.matchAll(/^\s*\[\[lean_lib\]\]\s*\n\s*name\s*=\s*"([^"]+)"/gm)].map((m) => m[1]);
+    return { name, libs };
+  }
+  if (fs.existsSync(lean)) {
+    const t = fs.readFileSync(lean, "utf8");
+    const name = /^\s*package\s+(«[^»]+»|[\w.]+)/m.exec(t)?.[1];
+    const libs = [...t.matchAll(/^\s*(?:@\[[^\]]*\]\s*)?lean_lib\s+(«[^»]+»|[\w.]+)/gm)].map((m) => unq(m[1]));
+    return { name: name && unq(name), libs };
+  }
+  return { libs: [] };
+}
+
+/** Read the versions to pin from the project the shared files were checked in (`--check-project`). */
+export function shareProjectFrom(dir: string, libraryUrl?: string): ShareProject {
+  const tc = path.join(dir, "lean-toolchain");
+  if (!fs.existsSync(tc)) throw new Error(`${dir} has no lean-toolchain file`);
+  const p: ShareProject = { toolchain: fs.readFileSync(tc, "utf8").trim(), warnings: [] };
+  if (libraryUrl) {
+    const { name, libs } = lakeNames(dir);
+    const rev = git(dir, "rev-parse", "HEAD");
+    if (!name) throw new Error(`could not read the package name from the Lake file in ${dir}`);
+    if (!rev) throw new Error(`${dir} is not a git repository, so the library cannot be pinned to a commit`);
+    if (git(dir, "status", "--porcelain", "--untracked-files=no")) p.warnings.push(`${dir} has uncommitted changes: the files were compiled against them, but the bundle pins commit ${rev.slice(0, 7)}`);
+    if (!git(dir, "branch", "-r", "--contains", "HEAD")) p.warnings.push(`commit ${rev.slice(0, 7)} of ${dir} is not on any remote branch: push it, or others cannot fetch it`);
+    p.library = { name, url: libraryUrl, rev, libs };
+  } else {
+    try {
+      const m = JSON.parse(fs.readFileSync(path.join(dir, "lake-manifest.json"), "utf8"));
+      const ml = (m.packages ?? []).find((x: any) => x.name === "mathlib");
+      if (ml?.rev) p.mathlib = { rev: ml.rev, inputRev: ml.inputRev };
+    } catch { /* no manifest */ }
+    if (!p.mathlib) p.warnings.push(`could not find the Mathlib version in ${dir}/lake-manifest.json; the shared project will not pin Mathlib`);
+  }
+  return p;
+}
+
+/** lakefile.toml for the shared `lean/` folder. */
+export function shareLakefile(p: ShareProject): string {
+  const head = `# Written by Leanify: makes this folder a Lake project pinned to the versions the files were checked with.\nname = "leanCheck"\n`;
+  if (p.library) return `${head}\n[[require]]\nname = "${p.library.name}"\ngit = "${p.library.url}"\nrev = "${p.library.rev}"\n`;
+  if (p.mathlib) return `${head}\n[[require]]\nname = "mathlib"\ngit = "https://github.com/leanprover-community/mathlib4"\nrev = "${p.mathlib.rev}"${p.mathlib.inputRev ? ` # ${p.mathlib.inputRev}` : ""}\n`;
+  return `${head}\n[[require]]\nname = "mathlib"\nscope = "leanprover-community"\n`;
+}
+
+function checkingSection(opts: ShareOptions): string {
+  const p = opts.project;
+  if (!p) return `This needs Lean 4 and Mathlib${opts.libraryUrl ? `, and the Lean library the proofs import (${opts.libraryUrl})` : ""}.
+Inside a Lake project that provides ${opts.libraryUrl ? "them" : "Mathlib and anything else the files import"}, run
+
+\`\`\`
+lake env lean path/to/lean/FILE.lean
+\`\`\`
+`;
+  const lib = p.library;
+  const build = lib?.libs.length ? `lake build ${lib.libs.join(" ")}` : "";
+  return `The \`lean/\` folder is a Lean project (\`lakefile.toml\`, \`lean-toolchain\`) pinned to the versions the
+files were checked with: Lean \`${p.toolchain.replace(/^.*:/, "")}\`${lib ? `, and the library [${lib.name}](${lib.url}) at commit
+\`${lib.rev.slice(0, 7)}\`, which brings its own pinned Mathlib` : p.mathlib ? `, and Mathlib ${p.mathlib.inputRev ? `\`${p.mathlib.inputRev}\` ` : ""}(commit \`${p.mathlib.rev.slice(0, 7)}\`)` : " and Mathlib"}. No GitHub account is needed.
+
+1. Install Lean with elan, following <https://lean-lang.org/install/>.
+2. In a terminal, in the \`lean/\` folder, run
+
+   \`\`\`
+   lake exe cache get
+   ${build ? `${build}\n   ` : ""}\`\`\`
+
+   The first command downloads ${lib ? "the library, " : ""}Mathlib and a prebuilt copy of it (several GB, a few minutes).${build ? `
+   The second compiles the library (a few minutes).` : ""}
+3. Check a file with \`lake env lean FILE.lean\`, or open the \`lean/\` folder itself (not its parent) in
+   VS Code with the "Lean 4" extension and open any file: the messages appear beside the code.
+`;
 }
 
 export interface ShareEntry {
@@ -109,9 +205,14 @@ ${countsLine(bp)}
   *assume* other results of the paper; these appear as Lean \`axiom\`s in the namespace
   \`Leanify.Context\`, named after their labels, and are listed at the top of the file. **Fully
   certified** means the result and everything it assumes, all the way down, are certified.
-- **Problem found**: the statement was formalised but not every step of the proof (the file shows
-  where, with \`sorry\`), or only the statement was formalised.
-- **Could not formalise**: the result needs material that is not available in Lean. No file is given.
+- **Problem found**: Lean could not follow a step of the written proof (the file shows where, with
+  \`sorry\`, and says why), or only the statement was formalised.
+- **Resting on cited literature** / **resting on a computer calculation** / **beyond Mathlib and the
+  library**: the proof is not complete in Lean, but only because a step rests on a result cited from
+  the literature, on a machine computation, or on material not yet formalised. These are not gaps in
+  the argument.
+- **Could not formalise**: the result needs material that is not available in Lean. No file is given
+  (unless the statement could be formalised).
 - **Out of date**: the text has changed since the result was checked.
 
 A certificate is only as good as the statement: please read the "read back into mathematics" part of
@@ -119,13 +220,7 @@ each file. That is where a mistranslation would show.
 
 ## Checking the proofs yourself (optional)
 
-This needs Lean 4 and Mathlib${opts.libraryUrl ? `, and the Lean library the proofs import (${opts.libraryUrl})` : ""}.
-Inside a Lake project that provides ${opts.libraryUrl ? "them" : "Mathlib and anything else the files import"}, run
-
-\`\`\`
-lake env lean path/to/lean/FILE.lean
-\`\`\`
-
+${checkingSection(opts)}
 A file passes if Lean reports no errors and \`#print axioms leanify_main\` lists only \`propext\`,
 \`Classical.choice\`, \`Quot.sound\` and the \`Leanify.Context\` axioms for the results it assumes.
 `;
@@ -165,6 +260,11 @@ export function writeShare(bp: Blueprint, texFile: string, dir: string, opts: Sh
       leanFiles.push(path.join(dir, "lean", e.file));
     }
     entries.push(e);
+  }
+  if (opts.project) {
+    fs.writeFileSync(path.join(dir, "lean", "lakefile.toml"), shareLakefile(opts.project), "utf8");
+    fs.writeFileSync(path.join(dir, "lean", "lean-toolchain"), opts.project.toolchain + "\n", "utf8");
+    fs.writeFileSync(path.join(dir, "lean", ".gitignore"), ".lake/\n", "utf8");
   }
   fs.writeFileSync(path.join(dir, "lean", "index.json"), JSON.stringify(entries, null, 1) + "\n", "utf8");
   const date = new Date().toISOString().slice(0, 10);

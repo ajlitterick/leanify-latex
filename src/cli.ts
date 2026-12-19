@@ -12,14 +12,14 @@ import { parseTex } from "./tex/parse";
 import { cacheDirFor } from "./cache";
 import { buildBlueprint, renderBlueprintHtml, renderDot, renderText } from "./blueprint";
 import { summariseLibrary } from "./lean/librarySummary";
-import { writeShare, compileShared, zipFolder } from "./share";
+import { writeShare, compileShared, zipFolder, shareProjectFrom } from "./share";
 
 const USAGE = `usage:
   leanify check FILE.tex:LINE [--no-cache] [--no-head-start] [--json]
   leanify blueprint FILE.tex [--html OUT.html] [--dot OUT.dot] [--json]
                                              status of every result from the cache (runs nothing)
   leanify share FILE.tex --out DIR [--zip OUT.zip] [--rename-import FROM=TO ...] [--library-url URL]
-                [--check-project LAKEDIR [--jobs N]]
+                [--check-project LAKEDIR [--jobs N] [--no-lake-project]]
                                              a folder for coauthors: blueprint, one Lean file per result
                                              with a plain-mathematics header, index and README (runs
                                              nothing, unless --check-project compiles the files there)
@@ -119,12 +119,17 @@ async function main() {
     const doc = parseTex(fs.readFileSync(texFile, "utf8"));
     const bp = buildBlueprint(doc, path.basename(texFile), cacheDirFor(path.dirname(texFile)));
     const libraryUrl = opt(args, "--library-url");
+    const project = opt(args, "--check-project");
     let s;
-    try { s = writeShare(bp, texFile, out, { renameImports, ...(libraryUrl ? { libraryUrl } : {}) }); }
+    try {
+      // The project the files are compiled in also fixes the versions the shared lean/ folder is pinned to.
+      const pinned = project && !args.includes("--no-lake-project") ? shareProjectFrom(project, libraryUrl) : undefined;
+      for (const w of pinned?.warnings ?? []) console.error(`warning: ${w}`);
+      s = writeShare(bp, texFile, out, { renameImports, ...(libraryUrl ? { libraryUrl } : {}), ...(pinned ? { project: pinned } : {}) });
+    }
     catch (e) { console.error(String(e instanceof Error ? e.message : e)); process.exit(1); }
     console.error(`wrote ${out}: blueprint, ${s.leanFiles.length} Lean files, README${s.graphPdf ? ", graph PDF" : " (install Graphviz for a one-page graph PDF)"}`);
     let failed = 0;
-    const project = opt(args, "--check-project");
     if (project) {
       const jobs = Number(opt(args, "--jobs") ?? 4);
       console.error(`compiling ${s.leanFiles.length} files in ${project} (${jobs} at a time)...`);

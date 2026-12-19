@@ -69,7 +69,7 @@ You cannot read or write files or run commands. Only `submit` ends the task.
      and the paper gives no reason.
    - `unjustified_step`: the claim is probably fine, but needs an argument the paper omits.
    - `cited_literature`: the step rests on a result the paper cites from the literature
-     (e.g. `\cite[Thm 9.1]{IPG}`), which Mathlib and the author's library lack and which is too
+     (e.g. `\cite[Thm 3.2]{Smith}`), which Mathlib and the author's library lack and which is too
      big to prove here. Name the citation in the explanation. If the cited fact is easy, prove it
      instead.
    - `computation`: the step rests on a machine computation (Magma, GAP, ...) or on a table or

@@ -184,8 +184,13 @@ compiling on a laptop. SSH mode needs no scp or shared drive: each file travels 
   statement read back into mathematics, the formalisation notes and where each hypothesis comes from.
   `--rename-import Dev.Lib=Pub.Lib` rewrites imports (e.g. from your library's development name to its
   published one), and `--check-project DIR` compiles every file with `lake env lean` in that Lake project,
-  so you know the files work for others before sending them. No Lean file is written for results that
-  could not be formalised.
+  so you know the files work for others before sending them. That project also fixes the versions the
+  shared `lean/` folder is pinned to: it gets a `lakefile.toml` and `lean-toolchain`, so it opens in VS
+  Code and builds with `lake exe cache get`. With `--library-url URL`, the library is required from that
+  URL at the commit checked out in `--check-project` (Leanify warns if that commit is not pushed or the
+  project has uncommitted changes); without it, Mathlib is pinned to the project's version.
+  `--no-lake-project` leaves these files out. No Lean file is written for results that could not be
+  formalised.
 - **Cache.** Results are kept in `.leanify/cache/` next to the `.tex` file and reappear when you reopen
   it. A result is reused as long as its own statement and proof, the macros and the definitions are
   unchanged: editing elsewhere, or adding lines, does not invalidate it. If the statement of a result its
