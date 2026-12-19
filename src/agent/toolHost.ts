@@ -10,7 +10,7 @@ import { LEAN_IDENT, staticCheck, verifyCode, verifyStrengthenings, Verdict } fr
 import { JobFile, Submission } from "./types";
 
 export const VERDICTS = ["certified", "refuted", "step_failed", "statement_only", "unformalisable"] as const;
-const PROBLEM_KINDS = ["false_statement", "false_step", "gap", "unjustified_step", "missing_mathlib", "ambiguous_statement", "other"];
+const PROBLEM_KINDS = ["false_statement", "false_step", "gap", "unjustified_step", "missing_mathlib", "cited_literature", "computation", "ambiguous_statement", "other"];
 
 /** Provider-neutral tool description (JSON Schema input). */
 export interface ToolSpec { name: string; description: string; inputSchema: Record<string, unknown> }

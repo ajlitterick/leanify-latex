@@ -11,7 +11,10 @@ export type NodeStatus =
   | "fully_certified"   // certified, and so is everything it relies on
   | "certified"         // certified, assuming results that are not (yet) fully certified
   | "stale"             // a cached result whose dependencies changed
-  | "problem"           // step failed / statement only
+  | "problem"           // step failed / statement only: a gap or error in the written argument (or no reason given)
+  | "literature"        // the proof stops at a step resting on a result cited from the literature
+  | "computation"       // the proof stops at a step resting on a machine computation
+  | "beyond_library"    // the maths is fine but needs material Mathlib and the author's library lack
   | "false"             // counterexample verified
   | "failed"            // could not formalise / rejected
   | "disputed"          // the author disputes the verdict (% leanify-disputed:); never certified
@@ -40,14 +43,31 @@ export interface Blueprint { file: string; nodes: BpNode[]; edges: BpEdge[]; cou
 
 const STATUS_TEXT: Record<NodeStatus, string> = {
   fully_certified: "fully certified", certified: "certified, assuming unchecked results", stale: "out of date",
-  problem: "problem found", false: "statement is false", failed: "could not formalise", disputed: "disputed by the author", unchecked: "not checked", definition: "definition",
+  problem: "problem found", literature: "resting on cited literature", computation: "resting on a computer calculation",
+  beyond_library: "beyond Mathlib and the library",
+  false: "statement is false", failed: "could not formalise", disputed: "disputed by the author", unchecked: "not checked", definition: "definition",
 };
 export const statusText = (s: NodeStatus) => STATUS_TEXT[s];
 /** Fits inside a graph node (with " · proof later"). */
 const SHORT_STATUS: Record<NodeStatus, string> = {
   fully_certified: "fully certified", certified: "certified, assumes others", stale: "out of date",
-  problem: "problem found", false: "false", failed: "not formalised", disputed: "disputed by you", unchecked: "not checked", definition: "definition",
+  problem: "problem found", literature: "needs cited results", computation: "needs a computation",
+  beyond_library: "beyond Mathlib", false: "false", failed: "not formalised", disputed: "disputed by you", unchecked: "not checked", definition: "definition",
 };
+
+/** Display order of the statuses (summaries, legends, the CLI table). */
+export const STATUS_ORDER: NodeStatus[] = ["fully_certified", "certified", "stale", "problem", "literature", "computation", "beyond_library", "false", "failed", "disputed", "unchecked"];
+
+/** Why a proof stopped, from the kind of its first problem: an outside dependency rather than a gap in the argument? */
+function externalStatus(r: LeanifyResult): "literature" | "computation" | "beyond_library" | undefined {
+  switch (r.firstProblem?.kind) {
+    case "cited_literature": return "literature";
+    case "computation": return "computation";
+    case "missing_mathlib": return "beyond_library";
+    default: return undefined;
+  }
+}
+const EXTERNAL_DETAIL = { literature: "rests on cited literature", computation: "rests on a computer calculation", beyond_library: "needs material not in Mathlib or the library" };
 
 function shortName(e: TexEnv): string {
   if (e.label) return `${e.displayKind} ${e.label}`;
@@ -85,7 +105,11 @@ export function buildBlueprint(
     else if (c.kind === "stale") { status = "stale"; detail = `out of date: ${c.reasons.join("; ")}`; }
     else if (r.verdict === "certified") { status = "certified"; detail = "certified"; }
     else if (r.verdict === "refuted") { status = "false"; detail = "statement is false (counterexample checked in Lean)"; }
-    else if (r.verdict === "step_failed" || r.verdict === "statement_only") {
+    else if ((r.verdict === "step_failed" || r.verdict === "statement_only" || r.verdict === "unformalisable") && externalStatus(r)) {
+      status = externalStatus(r)!;
+      const what = r.verdict === "step_failed" ? "proof stops at a step that" : r.verdict === "statement_only" ? "statement formalised; proof" : "not formalised; it";
+      detail = `${what} ${EXTERNAL_DETAIL[status as keyof typeof EXTERNAL_DETAIL]} (line ${r.firstProblem!.tex_line})`;
+    } else if (r.verdict === "step_failed" || r.verdict === "statement_only") {
       status = "problem"; detail = r.firstProblem ? `problem at line ${r.firstProblem.tex_line}: ${r.firstProblem.kind.replace(/_/g, " ")}` : "proof not completed";
     } else { status = "failed"; detail = r.verdict === "rejected" ? "rejected by verification" : "could not formalise"; }
     if (r && e.disputed) {
@@ -209,6 +233,9 @@ export const STYLE: Record<NodeStatus, { fill: string; stroke: string; sym: stri
   certified: { fill: "#eef6ee", stroke: "#5a9a5e", sym: "◐", dash: "5 3" },
   stale: { fill: "#fff4cc", stroke: "#b58900", sym: "↻" },
   problem: { fill: "#ffe3c4", stroke: "#d46a00", sym: "!" },
+  literature: { fill: "#dcebf7", stroke: "#2f6f9f", sym: "§", dash: "2 2" },
+  computation: { fill: "#e0f2f1", stroke: "#00796b", sym: "⚙", dash: "2 2" },
+  beyond_library: { fill: "#f3efe0", stroke: "#8a7a3a", sym: "+", dash: "2 2" },
   false: { fill: "#fbd5d5", stroke: "#c62828", sym: "✘" },
   failed: { fill: "#f1dede", stroke: "#8e4b4b", sym: "?" },
   disputed: { fill: "#e7e1f5", stroke: "#6a4fa3", sym: "⚑" },
@@ -278,7 +305,7 @@ ${joinHtml(nodes, "\n")}
 }
 
 export function renderBlueprintHtml(bp: Blueprint, opts: { interactive: boolean; cspSource?: string; nonce?: string }): string {
-  const order: NodeStatus[] = ["fully_certified", "certified", "stale", "problem", "false", "failed", "disputed", "unchecked"];
+  const order = STATUS_ORDER;
   const results = bp.nodes.filter((n) => n.role === "result");
   const summary = joinHtml(
     order.filter((s) => bp.counts[s]).map((s) => html`<span class="pill" style="border-color:${STYLE[s].stroke};background:${STYLE[s].fill}">${STYLE[s].sym} ${bp.counts[s]} ${statusText(s)}</span>`),
@@ -387,6 +414,6 @@ export function renderDot(bp: Blueprint): string {
 export function renderText(bp: Blueprint): string {
   const rows = bp.nodes.filter((n) => n.role === "result").sort((a, b) => a.line - b.line)
     .map((n) => `${STYLE[n.status].sym} ${String(n.line).padStart(5)}  ${n.name}${n.proofDeferred ? ` (proof at line ${n.proofLine})` : ""}\n         ${n.detail}`);
-  const order: NodeStatus[] = ["fully_certified", "certified", "stale", "problem", "false", "failed", "disputed", "unchecked"];
+  const order = STATUS_ORDER;
   return rows.join("\n") + "\n\n" + order.filter((s) => bp.counts[s]).map((s) => `${bp.counts[s]} ${statusText(s)}`).join(", ");
 }

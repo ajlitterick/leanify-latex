@@ -68,12 +68,23 @@ You cannot read or write files or run commands. Only `submit` ends the task.
    - `gap`: the claim is true (or plausible) but does not follow from what came before,
      and the paper gives no reason.
    - `unjustified_step`: the claim is probably fine, but needs an argument the paper omits.
-   - `missing_mathlib`: the maths is fine, but formalising it needs infrastructure Mathlib (and the
-     author's library, if any) lacks.
+   - `cited_literature`: the step rests on a result the paper cites from the literature
+     (e.g. `\cite[Thm 9.1]{IPG}`), which Mathlib and the author's library lack and which is too
+     big to prove here. Name the citation in the explanation. If the cited fact is easy, prove it
+     instead.
+   - `computation`: the step rests on a machine computation (Magma, GAP, ...) or on a table or
+     data produced by one. Name the software in the explanation.
+   - `missing_mathlib`: the maths is fine and the paper does not rest it on a citation or a
+     computation, but formalising it needs infrastructure Mathlib (and the author's library, if
+     any) lacks.
    Replace just that step with `sorry` (`have hX : ... := by sorry -- tex:L57`), finish the
    rest of the proof if you can, and submit `step_failed` (or `statement_only` if the proof
    could not be formalised at all) with `first_problem` pointing at the **LaTeX line** of the
-   first failing step.
+   first failing step. The kind decides how the author's blueprint labels the result, so pick
+   the one that says why the proof stops: a gap in the author's argument (`false_step`, `gap`,
+   `unjustified_step`) is a different thing from a step that is fine but rests on outside
+   literature or a computation. If you submit `unformalisable`, also give `first_problem`,
+   with kind `computation`, `cited_literature` or `missing_mathlib` when that is the reason.
 6. **Certify.** Submit `certified` only when `lean_check` shows the file compiles with no
    errors and no `sorry`. The verifier appends `#print axioms leanify_main` and refuses
    anything else.

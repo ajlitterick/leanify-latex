@@ -202,6 +202,29 @@ describe("blueprint", () => {
     expect(bp.edges.find((e) => e.from === "thm:main" && e.to === "cor:early")).toMatchObject({ lean: false, cited: true });
   });
 
+  it("tells outside dependencies apart from gaps in the argument", () => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), "leanify-bp-"));
+    const put = (id: string, v: Verdict, kind?: string) => {
+      const e = doc.envs.find((x) => x.id === id)!;
+      store(d, doc, e, fakeResult(doc, id, v, [], kind ? { firstProblem: { tex_line: e.beginLine, kind: kind as any, explanation: "x" } } : {}));
+    };
+    put("lem:mult", "statement_only", "cited_literature");
+    put("thm:main", "unformalisable", "computation");
+    put("cor:late", "step_failed", "missing_mathlib");
+    put(sig, "step_failed", "gap");
+    put("lem:quoted", "unformalisable");
+    const bp = buildBlueprint(doc, "forward.tex", d);
+    const st = (id: string) => bp.nodes.find((n) => n.id === id)!;
+    expect(st("lem:mult").status).toBe("literature");
+    expect(st("lem:mult").detail).toMatch(/^statement formalised; proof rests on cited literature/);
+    expect(st("thm:main").status).toBe("computation");
+    expect(st("cor:late").status).toBe("beyond_library");
+    expect(st(sig).status).toBe("problem");
+    expect(st("lem:quoted").status).toBe("failed");
+    expect(bp.counts.literature).toBe(1);
+    expect(renderText(bp)).toMatch(/1 resting on cited literature, 1 resting on a computer calculation/);
+  });
+
   it("never calls a cycle fully certified", () => {
     const d = fs.mkdtempSync(path.join(os.tmpdir(), "leanify-bp-"));
     const put = (id: string, deps: string[]) => store(d, doc, doc.envs.find((e) => e.id === id)!, fakeResult(doc, id, "certified", deps));

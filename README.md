@@ -7,7 +7,8 @@
 - return a **certificate**: a Lean proof with no `sorry` and only the standard axioms (`propext`,
   `Classical.choice`, `Quot.sound`), checked independently by Leanify, **or**
 - point at the **first line of your proof that fails**, saying what kind of problem it is: a false step,
-  a gap, an unjustified step, or Mathlib not having the needed results yet; or prove the statement
+  a gap, an unjustified step, a step resting on cited literature or on a computer calculation, or
+  Mathlib not having the needed results yet; or prove the statement
   **false** with a counterexample checked in Lean;
 - recompile without each hypothesis to find the ones your proof **never needs**;
 - optionally (`leanify.explore`) look for **stronger versions**, such as weaker hypotheses or a
@@ -148,6 +149,10 @@ compiling on a laptop. SSH mode needs no scp or shared drive: each file travels 
 - Problems panel: the first failing step, redundant hypotheses, and verified strengthenings.
 - Gutter icons: green means fully certified; amber means certified assuming unchecked results, out of
   date, or a problem; red means false or could not be formalised.
+- **The blueprint separates gaps from outside dependencies.** "Problem found" is kept for a gap or error
+  in your argument. A proof that stops only because a step rests on a result cited from the literature,
+  on a computer calculation (Magma, GAP, ...), or on material Mathlib and your library lack is shown as
+  *resting on cited literature*, *resting on a computer calculation* or *beyond Mathlib and the library*.
 - **Definitions are never checked.** Environments named or headed definition, notation, convention,
   setting, hypothesis, assumption or condition (e.g. `\newtheorem{hypothesis}{Hypothesis}`) are
   context: they are shown to the model when a result cites them, and appear in the blueprint as

@@ -161,7 +161,7 @@ function provideCodeLenses(doc: vscode.TextDocument): vscode.CodeLens[] {
       if (n.result) {
         lenses.push(new vscode.CodeLens(range, { title: prefix + lensTitle(n), command: "leanify.showResult", arguments: [doc.uri, e.id], tooltip: n.detail }));
         lenses.push(new vscode.CodeLens(range, { title: "Re-check", command: n.status === "stale" ? "leanify.checkAtCursor" : "leanify.recheck", arguments: [doc.uri, e.beginLine] }));
-        if (line === e.beginLine && ["false", "problem", "failed"].includes(n.status))
+        if (line === e.beginLine && ["false", "problem", "failed", "literature", "computation", "beyond_library"].includes(n.status))
           lenses.push(new vscode.CodeLens(range, { title: "Wrong?", command: "leanify.correct", arguments: [doc.uri, e.id],
             tooltip: "Tell Leanify what it got wrong (e.g. what your notation means) and check again" }));
       } else {
@@ -204,7 +204,7 @@ function refreshAll() {
         diags.push(mkDiag(at(r.firstProblem?.tex_line ?? e.beginLine), `Leanify: the statement is false (counterexample checked in Lean). ${r.firstProblem?.explanation ?? r.summary}`, vscode.DiagnosticSeverity.Error));
       } else if (r.firstProblem) {
         const sev = r.firstProblem.kind === "false_step" ? vscode.DiagnosticSeverity.Error
-          : r.firstProblem.kind === "missing_mathlib" ? vscode.DiagnosticSeverity.Information : vscode.DiagnosticSeverity.Warning;
+          : ["missing_mathlib", "cited_literature", "computation"].includes(r.firstProblem.kind) ? vscode.DiagnosticSeverity.Information : vscode.DiagnosticSeverity.Warning;
         diags.push(mkDiag(at(r.firstProblem.tex_line), `Leanify (${r.firstProblem.kind.replace(/_/g, " ")}): ${r.firstProblem.explanation}`, sev));
       } else if (r.verdict === "rejected" || r.verdict === "unformalisable") {
         diags.push(mkDiag(at(e.beginLine), `Leanify: ${verdictLabel(r)}. ${r.summary}`, vscode.DiagnosticSeverity.Information));

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Blueprint statuses for outside dependencies.** Two new problem kinds, `cited_literature` and
+  `computation`, and three new blueprint statuses: *resting on cited literature*, *resting on a computer
+  calculation* and *beyond Mathlib and the library* (from `missing_mathlib`). "Problem found" now means
+  a gap or error in the written argument. Results checked before this change keep their old kind, so
+  recheck them to relabel.
 - **Head start for rechecks.** When a previously certified result is out of date or its text changed,
   the last certified Lean proof of it is offered to the model as a starting point (verified from
   scratch as usual; recorded as `headStartFrom` in the result). Rechecks after edits are cheaper and no

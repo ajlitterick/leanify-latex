@@ -24,7 +24,8 @@ const node = (over: Partial<BpNode> = {}): BpNode => ({
 });
 
 const counts = (c: Partial<Record<NodeStatus, number>>) => ({
-  fully_certified: 0, certified: 0, stale: 0, problem: 0, false: 0, failed: 0, disputed: 0, unchecked: 0, definition: 0, ...c,
+  fully_certified: 0, certified: 0, stale: 0, problem: 0, literature: 0, computation: 0, beyond_library: 0,
+  false: 0, failed: 0, disputed: 0, unchecked: 0, definition: 0, ...c,
 });
 
 describe("leanify share", () => {

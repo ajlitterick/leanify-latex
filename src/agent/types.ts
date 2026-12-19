@@ -2,7 +2,7 @@ import { Verdict } from "../lean/verify";
 
 export type ProblemKind =
   | "false_statement" | "false_step" | "gap" | "unjustified_step" | "missing_mathlib"
-  | "ambiguous_statement" | "other";
+  | "cited_literature" | "computation" | "ambiguous_statement" | "other";
 
 /** What the model hands over through the `submit` tool. */
 export interface Submission {
