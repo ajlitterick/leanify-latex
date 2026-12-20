@@ -136,7 +136,9 @@ let the model import it:
    sources (the folder whose subfolders match the module names, e.g. the repository root). The model then
    gets a third tool, `library_search`, which searches every public declaration of the modules in
    `leanify.library.imports` by name, signature and docstring, and is told to search before concluding that
-   the library lacks something. The summary can then be short: conventions, the main results the paper
+   the library lacks something. Declarations matching every word of a query come first, then those matching
+   at least half of the words (marked with the words they lack), so one stray word does not hide a lemma.
+   Every query is logged in the job's `searches.jsonl`: queries that find nothing point at gaps. The summary can then be short: conventions, the main results the paper
    needs, and anything a search would not find. The index is rebuilt from the sources at each check, and
    you can try a query yourself:
    ```
@@ -213,6 +215,22 @@ compiling on a laptop. SSH mode needs no scp or shared drive: each file travels 
   starting point. It still has to match the current text, and the new submission is verified from
   scratch; the head start only saves work, and keeps a working route (e.g. one that avoids a step the
   paper justifies only by a citation) from being lost. `--no-head-start` turns it off.
+- **Best partial attempt.** A check that ends with `sorry` left is kept in `.leanify/cache/partials/` if it
+  is the best so far for that result (a proof carried out step by step beats a bare statement, then fewer
+  `sorry`s; ties go to the newer). When there is no certificate to offer, the next check of the result
+  starts from it, told where it stopped, so progress made by one run is not lost to a less lucky one.
+- **Frozen statements.** Each check formalises the statement afresh, so two runs can encode it
+  differently and are then not comparable. When you accept a formalisation (its `leanify_main` header,
+  the definitions it uses, and its back-translation), freeze it:
+  ```
+  node dist/cli.js freeze paper.tex lem:form            # from the last check of lem:form
+  node dist/cli.js freeze paper.tex lem:form --from-job .leanify/jobs/J...   # from a given check
+  node dist/cli.js unfreeze paper.tex lem:form
+  ```
+  Later checks are given the frozen statement and must use it verbatim (comments and layout may differ):
+  a submission that changes it is refused at `submit`, before Lean runs. A frozen statement lapses when
+  you edit the LaTeX statement; freeze again after checking the new formalisation. Frozen statements are
+  kept in `.leanify/frozen/`.
 - `.leanify/jobs/<id>/` keeps the prompt, every Lean attempt and the final result (a `.gitignore` is
   created for you).
 - Cost: for API providers, token counts (and a cost estimate for Claude models) are shown in the result

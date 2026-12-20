@@ -141,15 +141,25 @@ export function librarySection(lib?: LibraryContext): string {
 }
 
 /** A Lean proof certified for an earlier version of the result, offered as a starting point. */
-export interface HeadStart { leanCode: string; timestamp: string; contextUsed: string[] }
+export interface HeadStart {
+  leanCode: string; timestamp: string; contextUsed: string[];
+  /** "certificate" (default): Lean accepted it with no `sorry`. "partial": an earlier attempt that compiled with `sorry` left. */
+  kind?: "certificate" | "partial";
+  sorries?: number;
+  /** For a partial attempt: where it stopped, in its own words. */
+  stoppedAt?: string;
+}
+
+/** A statement frozen by the author (`leanify freeze`), to be used verbatim. */
+export interface FrozenForTask { leanStatement: string; leanDefinitions: string[]; backTranslation: string; frozenAt: string }
 
 export const MAX_HEAD_START = 60000;   // characters; a longer proof is not sent (truncated Lean is useless)
 
 export function buildTask(opts: {
   texText: string; texFile: string; doc: TexDocument; target: TexEnv; axioms: ContextAxiom[]; leanVersion: string; library?: LibraryContext;
-  headStart?: HeadStart;
+  headStart?: HeadStart; frozen?: FrozenForTask;
 }): string {
-  const { texText, texFile, doc, target, axioms, leanVersion, library, headStart } = opts;
+  const { texText, texFile, doc, target, axioms, leanVersion, library, headStart, frozen } = opts;
   const parts: string[] = [];
   const p = target.proof;
   parts.push(`# Task\n\nCheck ${envDisplayName(target)} from \`${texFile}\`` +
@@ -197,7 +207,27 @@ export function buildTask(opts: {
 
   parts.push(`## The result to check (source lines numbered as in the file)\n\n\`\`\`latex\n${numbered(texText, target.beginLine, target.endLine)}\n\`\`\``);
   if (p) parts.push(`## Its proof${p.deferred ? " (given later in the paper)" : ""}\n\n\`\`\`latex\n${numbered(texText, p.beginLine, p.endLine)}\n\`\`\``);
-  if (headStart && headStart.leanCode.length <= MAX_HEAD_START) {
+  if (frozen) {
+    parts.push(`## Frozen statement: use it verbatim\n\n` +
+      `On ${frozen.frozenAt.slice(0, 10)} the author accepted the formalisation below of this result (read back as: ${clip(frozen.backTranslation)}). ` +
+      `Use exactly this \`leanify_main\` header${frozen.leanDefinitions.length ? " and these definitions" : ""}; only comments and layout may differ. ` +
+      `A submission that changes them is refused. Do not reformalise the statement: your job is the proof. ` +
+      `If you believe the frozen statement is wrong, still use it, and say why in formalisation_notes.\n\n` +
+      "```lean\n" + (frozen.leanDefinitions.length ? frozen.leanDefinitions.join("\n\n") + "\n\n" : "") + frozen.leanStatement + " := by\n  sorry\n```");
+  }
+  if (headStart && headStart.kind === "partial" && headStart.leanCode.length <= MAX_HEAD_START) {
+    const used = headStart.contextUsed.length ? ` It assumed ${headStart.contextUsed.map((a) => `\`${a}\``).join(", ")}; ` +
+      `use a context axiom only if it is still offered above, under the name given there.` : "";
+    parts.push(`## Head start: the best earlier attempt (incomplete)\n\n` +
+      `On ${headStart.timestamp.slice(0, 10)} an earlier check of this result produced the Lean file below. It compiled, ` +
+      `with ${headStart.sorries ?? "some"} \`sorry\` left.${used} The library and the paper may have changed since.` +
+      (headStart.stoppedAt ? ` That attempt reported where it stopped: ${clip(headStart.stoppedAt)}` : "") +
+      `\n\nStart from it rather than from scratch: keep the steps it proved (re-check them: names may have changed), and ` +
+      `spend your effort on its \`sorry\`s. For each one, search the library again (\`library_search\`, with short queries ` +
+      `and synonyms) before concluding something is missing. ` +
+      `Check that its statement says exactly what the result says now; if not, fix the statement first. ` +
+      `It is not evidence that anything is true, and your submission is verified from scratch as usual.\n\n\`\`\`lean\n${headStart.leanCode}\n\`\`\``);
+  } else if (headStart && headStart.leanCode.length <= MAX_HEAD_START) {
     const used = headStart.contextUsed.length ? ` It assumed ${headStart.contextUsed.map((a) => `\`${a}\``).join(", ")}; ` +
       `use a context axiom only if it is still offered above, under the name given there.` : ` It assumed no other result of the paper.`;
     parts.push(`## Head start: a Lean proof certified for an earlier version of this result\n\n` +

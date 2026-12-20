@@ -8,6 +8,7 @@ import { LeanRunner } from "../lean/runner";
 import { formatDiagnostics } from "../lean/diagnostics";
 import { LEAN_IDENT, staticCheck, verifyCode, verifyStrengthenings, Verdict } from "../lean/verify";
 import { JobFile, Submission } from "./types";
+import { frozenMismatch } from "../frozen";
 import { INDEX_FILE, LibraryIndex, MAX_SEARCH_LIMIT, formatHits, readLibraryIndex, searchIndex } from "../lean/librarySearch";
 
 export const VERDICTS = ["certified", "refuted", "step_failed", "statement_only", "unformalisable"] as const;
@@ -84,14 +85,15 @@ export const LIBRARY_SEARCH_SPEC: ToolSpec = {
   name: "library_search",
   description:
     "Search the author's Lean library (the modules you may import besides Mathlib) for declarations whose name, signature, " +
-    "docstring or module contains every word of the query, case-insensitively, e.g. \"good char\", \"conjugate maximal torus\", " +
-    "\"Bruhat\", \"centralizerPtsIdeal\". Returns fully qualified names with their source signatures and docstrings, best " +
-    "matches first; module docstrings are included as `module` entries. The library summary in the task is only a " +
+    "docstring or module contains the words of the query, case-insensitively, e.g. \"good char\", \"conjugate maximal torus\", " +
+    "\"Bruhat\", \"centralizerPtsIdeal\". Declarations matching every word come first, then those matching most of them " +
+    "(marked with the words they lack). Returns fully qualified names with their source signatures and docstrings; module " +
+    "docstrings are included as `module` entries. Short queries of 1-3 distinctive words work best. The library summary in the task is only a " +
     "selection: search before concluding the library lacks something. Confirm a hit with `#check @Name` in `lean_check`.",
   inputSchema: {
     type: "object",
     properties: {
-      query: { type: "string", description: "Words that must all occur (parts of names are fine: \"Levi conj\" finds isLeviIdeal_conj...)." },
+      query: { type: "string", description: "Words to look for (parts of names are fine: \"Levi conj\" finds isLeviIdeal_conj...); hits with every word rank first." },
       module: { type: "string", description: "Optional: only search this module and its submodules." },
       limit: { type: "integer", description: `Optional: number of results (default 15, at most ${MAX_SEARCH_LIMIT}).` },
     },
@@ -194,7 +196,12 @@ export class ToolHost {
     if (this.index === undefined) this.index = readLibraryIndex(path.join(this.jobDir, INDEX_FILE)) ?? null;
     if (!this.index) return { text: `The library index (${INDEX_FILE}) is missing from the job directory.`, isError: true };
     const r = searchIndex(this.index, query, { module, limit });
-    this.log(`library_search "${query}"${module ? ` in ${module}` : ""}: ${r.total} matches`);
+    this.log(`library_search "${query}"${module ? ` in ${module}` : ""}: ${r.complete} complete, ${r.total} matches`);
+    // Every query is recorded: queries that find nothing point at gaps in the library (or in the index).
+    try {
+      fs.appendFileSync(path.join(this.jobDir, "searches.jsonl"),
+        JSON.stringify({ query, module, words: r.words, complete: r.complete, total: r.total, top: r.hits.slice(0, 3).map((h) => h.entry.name) }) + "\n", "utf8");
+    } catch { /* not essential */ }
     return { text: formatHits(query, r), isError: false };
   }
 
@@ -240,7 +247,27 @@ export class ToolHost {
     }
 
     const claimed = s.verdict as Verdict;
+    // A frozen statement is checked first (no compile needed): a run must not quietly change it.
+    const frozenProblems = this.job.frozen ? frozenMismatch(code, this.job.frozen) : [];
+    if (frozenProblems.length) {
+      this.log(`submit: departs from the frozen statement: ${frozenProblems.join(" | ")}`);
+      if (this.rejections < this.job.maxRejections) {
+        this.rejections++;
+        return {
+          text: `REFUSED (attempt ${this.rejections}/${this.job.maxRejections}). The author froze the statement of this result, ` +
+            `and your file departs from it:\n${frozenProblems.map((p) => `- ${p}`).join("\n")}\n` +
+            `Use the frozen \`leanify_main\` header and definitions from the task verbatim (comments and layout may differ). ` +
+            `If the frozen statement cannot be proved, keep it and submit an honest partial verdict with first_problem.`,
+          isError: true,
+        };
+      }
+    }
     const out = await verifyCode(this.runner, code, `${this.job.id}_final_${subNum}`, claimed, this.signal, { allowedContext, allowedImports });
+    if (frozenProblems.length) {
+      // Still departing after every refusal: whatever Lean says, it is not a check of the accepted statement.
+      out.issues.push(`The submission does not use the frozen statement: ${frozenProblems.join("; ")}`);
+      out.verdict = "rejected";
+    }
     this.log(`submit: claimed ${claimed}, Lean says ${out.verdict}; issues: ${out.issues.join(" | ")}`);
     const mismatch = out.verdict === "rejected" ||
       ((claimed === "certified" || claimed === "refuted") && out.verdict !== claimed);

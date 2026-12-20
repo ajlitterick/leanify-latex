@@ -65,12 +65,15 @@ describe("library index and search", () => {
     expect(buildLibraryIndex([makeLib()], []).entries.some((e) => e.name === "draftThing")).toBe(true);
   });
 
-  it("requires every word, ranks name matches first and definitions before theorems", () => {
+  it("ranks complete matches first, name matches first and definitions before theorems", () => {
     const idx = buildLibraryIndex([makeLib()], ["MyLib"]);
     const r = searchIndex(idx, "good char");
     expect(r.hits.map((h) => h.entry.name)).toEqual(["MyLib.IsGoodChar", "MyLib.isGoodChar_three", "MyLib.Basic"]); // last: module docstring
     expect(searchIndex(idx, "conjugate tori").hits[0].entry.name).toBe("MyLib.maximalTori_conjugate");
-    expect(searchIndex(idx, "conjugate nonsense").total).toBe(0);
+    const partial = searchIndex(idx, "conjugate nonsense");   // one of two words: still found, marked
+    expect(partial.complete).toBe(0);
+    expect(partial.hits[0]).toMatchObject({ matched: 1, missing: ["nonsense"] });
+    expect(searchIndex(idx, "nonsense zzz").total).toBe(0);
     expect(searchIndex(idx, "reductive").hits[0].entry.kind).toBe("module"); // matched in the module docstring
     expect(searchIndex(idx, "good", { module: "Other" }).total).toBe(0);
     expect(searchIndex(idx, "   ").total).toBe(0);

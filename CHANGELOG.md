@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **Run-to-run stability.** Three changes so that re-checking a result does not depend on the luck of one run:
+  - *Best partial attempt as head start.* Previously only a certificate was offered to the next check, and
+    the cache kept the newest verdict, so a later, less lucky run lost the steps an earlier run had proved.
+    The best attempt that compiled with `sorry` left is now kept per result (`.leanify/cache/partials/`)
+    and offered as a head start, with where it stopped, when no certificate exists. The result records
+    `headStartKind`.
+  - *Frozen statements.* `leanify freeze FILE.tex LABEL` stores the Lean statement and definitions of the
+    last check (or `--from-job DIR`); later checks must use them verbatim, enforced at `submit` before
+    compiling, until the LaTeX statement changes. `leanify unfreeze` drops one. The result records
+    `frozenStatement`.
+  - *Search ranks by words matched.* `library_search` no longer requires every query word: complete matches
+    come first, then declarations matching at least half of the words, marked with the words they lack.
+    Filler words (`of`, `the`, ...) and one-character symbols are ignored. Queries are logged in the job's
+    `searches.jsonl`.
+
 - **`library_search` tool.** With the new setting `leanify.library.sourceDirs`, the model gets a third
   tool that searches every public declaration of the configured library modules by name, signature and
   docstring (an index built from the sources at each check). The summary file no longer has to list a

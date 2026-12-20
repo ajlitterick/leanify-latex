@@ -8,8 +8,10 @@ import { makeRunner, smokeTest, libraryTest, libraryTestAdvice } from "./lean/ru
 import { verifyCode, probeUnused, Verdict } from "./lean/verify";
 import { formatDiagnostics } from "./lean/diagnostics";
 import { runCheck, verdictLabel } from "./pipeline";
-import { parseTex } from "./tex/parse";
-import { cacheDirFor } from "./cache";
+import { parseTex, envAtLine, TexDocument, TexEnv } from "./tex/parse";
+import { cacheDirFor, lookup } from "./cache";
+import { makeFrozen, removeFrozen, writeFrozen } from "./frozen";
+import { validateCachedResult } from "./util/validate";
 import { buildBlueprint, renderBlueprintHtml, renderDot, renderText } from "./blueprint";
 import { summariseLibrary } from "./lean/librarySummary";
 import { buildLibraryIndex, formatHits, searchIndex } from "./lean/librarySearch";
@@ -31,6 +33,11 @@ const USAGE = `usage:
   leanify library-search DIR QUERY [--roots A,B] [--module M] [--limit N]
                                              what the model's library_search tool returns for QUERY
                                              (runs nothing)
+  leanify freeze FILE.tex LABEL|LINE [--from-job JOBDIR]
+                                             accept the Lean statement of the last check of a result (or
+                                             of JOBDIR/result.json): later checks must use it verbatim,
+                                             until the LaTeX statement changes (runs nothing)
+  leanify unfreeze FILE.tex LABEL|LINE       drop a frozen statement
   leanify verify FILE.lean [--claimed certified]
   leanify probe FILE.lean h1 h2 ...          recompile without each hypothesis
 common options:
@@ -44,12 +51,18 @@ API keys come from the environment: ANTHROPIC_API_KEY (or an \`ant auth login\` 
 OPENAI_API_KEY, OPENROUTER_API_KEY, GEMINI_API_KEY, DEEPSEEK_API_KEY, MISTRAL_API_KEY.
 The claude-code, codex and antigravity providers use the login of the \`claude\`, \`codex\` and \`agy\` CLIs.`;
 
+/** A result given by its label (or id) or by a line inside it. */
+function findEnv(doc: TexDocument, which: string): TexEnv | undefined {
+  if (/^\d+$/.test(which)) return envAtLine(doc, +which);
+  return doc.byLabel.get(which) ?? doc.envs.find((e) => e.id === which);
+}
+
 function usage(): never {
   console.error(USAGE);
   process.exit(2);
 }
 
-const VALUE_FLAGS = new Set(["--config", "--provider", "--preset", "--model", "--claimed", "--context", "--html", "--dot", "--out", "--roots", "--zip", "--rename-import", "--library-url", "--check-project", "--jobs", "--module", "--limit"]);
+const VALUE_FLAGS = new Set(["--config", "--provider", "--preset", "--model", "--claimed", "--context", "--html", "--dot", "--out", "--roots", "--zip", "--rename-import", "--library-url", "--check-project", "--jobs", "--module", "--limit", "--from-job"]);
 
 function positionalArgs(args: string[]): string[] {
   const out: string[] = [];
@@ -160,6 +173,40 @@ async function main() {
     const limit = opt(args, "--limit");
     const index = buildLibraryIndex([dir], roots);
     process.stdout.write(formatHits(query, searchIndex(index, query, { module: opt(args, "--module"), limit: limit ? Number(limit) : undefined })) + "\n");
+    return;
+  }
+  if (cmd === "freeze" || cmd === "unfreeze") {
+    const [tex, which] = positionalArgs(args);
+    if (!tex || !which) usage();
+    const texFile = path.resolve(tex);
+    const doc = parseTex(fs.readFileSync(texFile, "utf8"));
+    const target = findEnv(doc, which);
+    if (!target) { console.error(`no result ${/^\d+$/.test(which) ? "at line" : "with label or id"} ${which} in ${tex}`); process.exit(2); }
+    const workDir = path.dirname(texFile);
+    if (cmd === "unfreeze") {
+      console.log(removeFrozen(workDir, target.id) ? `Unfroze the statement of ${target.id}.` : `No frozen statement for ${target.id}.`);
+      return;
+    }
+    const jobDir = opt(args, "--from-job");
+    let r;
+    if (jobDir) {
+      try { r = validateCachedResult(JSON.parse(fs.readFileSync(path.join(jobDir, "result.json"), "utf8"))); } catch { r = undefined; }
+      if (!r) { console.error(`no readable result.json in ${jobDir}`); process.exit(2); }
+      if (r.env.id !== target.id) { console.error(`${jobDir} checked ${r.env.id}, not ${target.id}`); process.exit(2); }
+    } else {
+      const c = lookup(cacheDirFor(workDir), doc, target);
+      if (c.kind === "miss") { console.error(`${target.id} has no cached check for its current text: check it first, or pass --from-job`); process.exit(2); }
+      r = c.result;
+    }
+    if (r.verdict === "rejected" || r.verdict === "unformalisable" || r.verdict === "refuted") {
+      console.error(`the check of ${target.id} ended ${r.verdict}: there is no statement worth freezing`); process.exit(2);
+    }
+    const f = makeFrozen(target, r.leanCode, r.backTranslation, r.timestamp);
+    if (!f) { console.error(`no \`theorem leanify_main\` in the Lean code of that check`); process.exit(2); }
+    const out = writeFrozen(workDir, f);
+    console.log(`Froze the statement of ${target.id} (from the check of ${r.timestamp.slice(0, 16)}), in ${out}:\n`);
+    if (f.leanDefinitions.length) console.log(f.leanDefinitions.join("\n\n") + "\n");
+    console.log(f.leanStatement + "\n\nRead back as: " + (f.backTranslation || "(none)"));
     return;
   }
   if (cmd === "library-summary") {

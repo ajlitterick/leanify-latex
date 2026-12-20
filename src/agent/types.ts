@@ -57,6 +57,10 @@ export interface LeanifyResult {
   fromCache?: boolean;
   /** Timestamp of the earlier certificate offered to the model as a head start, if one was. */
   headStartFrom?: string;
+  /** Whether that head start was a certificate or the best earlier partial attempt. */
+  headStartKind?: "certificate" | "partial";
+  /** When the statement used was frozen by the author (`leanify freeze`), the time it was frozen. */
+  frozenStatement?: string;
   /** Hash of the results offered as context; an inconclusive verdict is redone when they change. */
   contextHash?: string;
   /** Hash of the author's notes and in-line definitions; any verdict is out of date when they change. */
@@ -82,5 +86,7 @@ export interface JobFile {
   libraryImports?: string[];
   /** True when the job directory holds a library index (`library-index.json`): the `library_search` tool is offered. */
   librarySearch?: boolean;
+  /** A statement the author froze (`leanify freeze`): a submission must use it verbatim. */
+  frozen?: { leanStatement: string; leanDefinitions: string[] };
   maxRejections: number;
 }

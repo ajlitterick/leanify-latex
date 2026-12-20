@@ -7,11 +7,14 @@ import * as path from "path";
 import { LeanifyConfig, Secrets, describeAgent } from "./config";
 import { parseTex, envAtLine, envDisplayName, TexDocument, TexEnv } from "./tex/parse";
 import { makeRunner, LeanRunner } from "./lean/runner";
-import { declHeaderSpan, probeUnused, mainBinderNames, stripLeanComments, MAIN, Verdict } from "./lean/verify";
-import { buildTask, buildExploreTask, contextAxioms, notesFor, LibraryContext, MAX_HEAD_START } from "./agent/prompt";
+import { probeUnused, mainBinderNames, MAIN, Verdict } from "./lean/verify";
+import { extractDecl, extractDefinitions } from "./lean/decls";
+import { buildTask, buildExploreTask, contextAxioms, notesFor, HeadStart, LibraryContext, MAX_HEAD_START } from "./agent/prompt";
 import { AgentRun, runBackend } from "./agent/backends";
 import { JobFile, LeanifyResult, Submission, Strengthening } from "./agent/types";
-import { cacheDirFor, contextHash, meaningHash, leanVerified, lookup, previousCertificate, statementHash, store } from "./cache";
+import { cacheDirFor, contextHash, meaningHash, leanVerified, lookup, previousCertificate, readBestPartial, statementHash, store, storeBestPartial } from "./cache";
+import { frozenFor } from "./frozen";
+import { countSorries, normLean } from "./lean/decls";
 import { validateExploreDisk, validateSubmission, validateVerification } from "./util/validate";
 import { AuthError, CancelledError } from "./util/errors";
 import { buildLibraryIndex, INDEX_FILE, LibraryIndex } from "./lean/librarySearch";
@@ -30,7 +33,8 @@ export interface PipelineOptions {
   log: (s: string) => void;
   signal?: AbortSignal;
   useCache?: boolean;
-  headStart?: boolean;         // offer the last certificate of an earlier version as a starting point (default true)
+  headStart?: boolean;         // offer the last certificate (or else the best partial attempt) as a starting point (default true)
+  useFrozen?: boolean;         // apply a statement frozen with `leanify freeze` (default true)
 }
 
 const versionCache = new Map<string, string>();
@@ -47,34 +51,7 @@ export function findTarget(texText: string, line: number): TexEnv | undefined {
   return envAtLine(parseTex(texText), line);
 }
 
-/** `theorem leanify_main ... :=` (the declaration header), for display. */
-export function extractDecl(code: string, name: string, keyword = "theorem"): string {
-  const span = declHeaderSpan(code, name, keyword);
-  if (span) return code.slice(span.declStart, span.end).trim();
-  const clean = stripLeanComments(code);
-  const m = new RegExp(`\\b${keyword}\\s+${name.replace(/[.']/g, (c) => "\\" + c)}(?![\\w'.])`).exec(clean);
-  return m ? code.slice(m.index).trim().slice(0, 2000) : "";
-}
-
-/**
- * Top-level definitions in the Lean file (def/abbrev/structure/inductive/class/instance/notation).
- * They are part of what the statement *means*, so they are shown next to it.
- */
-export function extractDefinitions(code: string): string {
-  const lines = code.split("\n");
-  const clean = stripLeanComments(code).split("\n");
-  const starts: number[] = [];
-  clean.forEach((l, i) => { if (/^\S/.test(l)) starts.push(i); });
-  const isDef = /^(@\[[^\]]*\]\s*)?((private|protected|noncomputable|scoped|local)\s+)*(def|abbrev|structure|inductive|class|instance|notation|infix[lr]?|prefix|postfix)\b/;
-  const chunks: string[] = [];
-  for (let k = 0; k < starts.length; k++) {
-    const i = starts[k];
-    if (!isDef.test(clean[i])) continue;
-    const j = k + 1 < starts.length ? starts[k + 1] : lines.length;
-    chunks.push(lines.slice(i, j).join("\n").trimEnd());
-  }
-  return chunks.join("\n\n");
-}
+export { extractDecl, extractDefinitions } from "./lean/decls";
 
 /** Characters of the library summary sent with each check (about 30k tokens). */
 export const MAX_LIBRARY_SUMMARY = 120_000;
@@ -201,12 +178,17 @@ export async function runCheck(o: PipelineOptions): Promise<LeanifyResult> {
   const lv = await leanVersion(runner, JSON.stringify(o.config.runner), o.signal);
   o.log(lv.split("\n").join(" | "));
   const axioms = contextAxioms(doc, target);
+  const fz = o.useFrozen !== false ? frozenFor(o.workDir, target) : {};
+  const frozen = fz.frozen;
+  if (frozen) o.log(`Frozen statement (frozen ${frozen.frozenAt.slice(0, 10)}): the model must use it verbatim.`);
+  else if (fz.outdated) o.log(`A statement was frozen on ${fz.outdated.frozenAt.slice(0, 10)} for an earlier wording of this result; it is ignored. Freeze again to use one.`);
   const id = newJobId();
   const jobDir = path.join(leanifyDir, "jobs", id);
   fs.mkdirSync(jobDir, { recursive: true });
   ensureGitignore(leanifyDir);
   const job: JobFile = { id, mode: "main", runner: o.config.runner, contextAxioms: axioms.map((a) => ({ name: a.name, texRef: a.texRef })), libraryImports: library?.imports, maxRejections: 3 };
   if (writeIndex(jobDir, library)) job.librarySearch = true;
+  if (frozen) job.frozen = { leanStatement: frozen.leanStatement, leanDefinitions: frozen.leanDefinitions };
   fs.writeFileSync(path.join(jobDir, "job.json"), JSON.stringify(job, null, 2), "utf8");
   o.log(`Job directory: ${jobDir}`);
   const backend = {
@@ -222,11 +204,25 @@ export async function runCheck(o: PipelineOptions): Promise<LeanifyResult> {
     cacheable = true;
   } else {
     const prev = o.headStart !== false ? previousCertificate(cacheDir, doc, target) : undefined;
-    const headStart = prev && prev.leanCode.length <= MAX_HEAD_START
+    let headStart: HeadStart | undefined = prev && prev.leanCode.length <= MAX_HEAD_START
       ? { leanCode: prev.leanCode, timestamp: prev.timestamp, contextUsed: prev.contextUsed.map((c) => c.axiom) } : undefined;
     if (headStart) o.log(`Head start: the Lean proof certified on ${prev!.timestamp.slice(0, 10)} for an earlier version of this result.`);
     else if (prev) o.log(`An earlier certificate exists but is too long to offer as a head start (${prev.leanCode.length} characters).`);
-    const task = buildTask({ texText: o.texText, texFile: path.basename(o.texFile), doc, target, axioms, leanVersion: lv, library, headStart });
+    if (!prev && o.headStart !== false) {
+      // No certificate: offer the best partial attempt, if it fits (and uses the frozen statement, if any).
+      const part = readBestPartial(cacheDir, target.id);
+      const fits = part && (!frozen || normLean(part.leanStatement) === normLean(frozen.leanStatement));
+      if (part && fits && part.leanCode.length <= MAX_HEAD_START) {
+        const sorries = countSorries(part.leanCode);
+        headStart = {
+          kind: "partial", leanCode: part.leanCode, timestamp: part.timestamp, contextUsed: part.contextUsed.map((c) => c.axiom), sorries,
+          stoppedAt: part.firstProblem ? `line ${part.firstProblem.tex_line} (${part.firstProblem.kind}): ${part.firstProblem.explanation}` : undefined,
+        };
+        o.log(`Head start: the best earlier attempt (${part.verdict}, ${sorries} sorry, ${part.timestamp.slice(0, 16)}).`);
+      } else if (part && !fits) o.log("The best earlier attempt does not use the frozen statement: not offered as a head start.");
+    }
+    const task = buildTask({ texText: o.texText, texFile: path.basename(o.texFile), doc, target, axioms, leanVersion: lv, library, headStart,
+      frozen: frozen ? { leanStatement: frozen.leanStatement, leanDefinitions: frozen.leanDefinitions, backTranslation: frozen.backTranslation, frozenAt: frozen.frozenAt } : undefined });
     const systemPrompt = fs.readFileSync(path.join(o.extensionRoot, "prompts", "system.md"), "utf8");
     o.log(`Model: ${agentName}`);
     const run = await runBackend({ ...backend, job, jobDir, systemPrompt, task });
@@ -247,6 +243,7 @@ export async function runCheck(o: PipelineOptions): Promise<LeanifyResult> {
       },
       contextHash: contextHash(doc, target), meaningHash: meaningHash(doc, target), authorNotes: notesFor(doc, target), libraryImports: library?.imports, agent: agentName, tokens: run.tokens, costUsd: run.costUsd, costIsEstimate: run.costIsEstimate,
       timestamp: new Date().toISOString(), seconds: 0, headStartFrom: headStart?.timestamp,
+      headStartKind: headStart ? (headStart.kind ?? "certificate") : undefined, frozenStatement: frozen ? frozen.frozenAt : undefined,
     };
     if (!sub || !ver) {
       // The agent never got a submission accepted: report what we have (not cached).
@@ -319,7 +316,10 @@ export async function runCheck(o: PipelineOptions): Promise<LeanifyResult> {
 
   result.seconds = Math.round((Date.now() - t0) / 100) / 10;
   fs.writeFileSync(path.join(jobDir, "result.json"), JSON.stringify(result, null, 2), "utf8");
-  if (cacheable && !o.signal?.aborted) store(cacheDir, doc, target, result);
+  if (cacheable && !o.signal?.aborted) {
+    store(cacheDir, doc, target, result);
+    if (storeBestPartial(cacheDir, result, frozen?.leanStatement)) o.log("Kept as the best partial attempt so far (offered as a head start next time).");
+  }
   return result;
 }
 

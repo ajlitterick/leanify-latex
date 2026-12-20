@@ -13,6 +13,7 @@ import { TexDocument, TexEnv, shortHash } from "./tex/parse";
 import { citedMaterial, contextAxioms, contextDefinitions, definitionalProse, notesFor } from "./agent/prompt";
 import { LeanifyResult } from "./agent/types";
 import { validateCachedResult } from "./util/validate";
+import { countSorries, normLean } from "./lean/decls";
 
 const norm = (s: string) => s.replace(/\s+/g, " ").trim();
 
@@ -113,6 +114,56 @@ export function previousCertificate(cacheDir: string, doc: TexDocument, target: 
     if (!best || score > best.score) best = { r, score };
   }
   return best?.r;
+}
+
+// Best partial attempt per result. A check that ends with `sorry` left is not offered as a head start
+// by `previousCertificate`, and the cache entry for the current text is overwritten by the newest
+// check, so a lucky run's progress used to be lost to a later, less lucky one. The best partial
+// attempt (compiled, verified as step_failed or statement_only) is kept per result id and offered as
+// a head start when there is no certificate to offer.
+
+export const partialsDirFor = (cacheDir: string) => path.join(cacheDir, "partials");
+
+const partialFile = (cacheDir: string, id: string) =>
+  path.join(partialsDirFor(cacheDir), `${id.replace(/[^A-Za-z0-9_.-]/g, "_")}-${crypto.createHash("sha1").update(id).digest("hex").slice(0, 6)}.json`);
+
+/** Is this result a partial attempt worth keeping (Lean accepted it, with `sorry` left)? */
+export const isPartial = (r: LeanifyResult) =>
+  (r.verdict === "step_failed" || r.verdict === "statement_only") && !!r.leanCode.trim() && r.leanCode.includes("leanify_main");
+
+/**
+ * Progress of a partial attempt, higher is better: a proof carried out step by step (`step_failed`)
+ * beats a bare statement (`statement_only`); then fewer `sorry`s. Ties go to the newer attempt.
+ * A crude measure (one large `sorry` counts as one), but it only ranks attempts at the same result.
+ */
+export function partialScore(r: LeanifyResult): number {
+  return (r.verdict === "step_failed" ? 1000 : 0) - Math.min(countSorries(r.leanCode), 999);
+}
+
+export function readBestPartial(cacheDir: string, id: string): LeanifyResult | undefined {
+  try {
+    const v = validateCachedResult(JSON.parse(fs.readFileSync(partialFile(cacheDir, id), "utf8")));
+    return v && v.env.id === id && isPartial(v) ? v : undefined;
+  } catch { return undefined; }
+}
+
+/**
+ * Keep `r` if it is a partial attempt at least as good as the stored one. With `frozenStatement`, an
+ * attempt that does not use it is not kept, and a stored one that does not is replaced.
+ * Returns whether `r` was stored.
+ */
+export function storeBestPartial(cacheDir: string, r: LeanifyResult, frozenStatement?: string): boolean {
+  if (!isPartial(r)) return false;
+  const uses = (x: LeanifyResult) => !frozenStatement || normLean(x.leanStatement) === normLean(frozenStatement);
+  if (!uses(r)) return false;
+  const old = readBestPartial(cacheDir, r.env.id);
+  if (old && uses(old) && partialScore(old) > partialScore(r)) return false;
+  const dest = partialFile(cacheDir, r.env.id);
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  const tmp = `${dest}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(r, null, 2), "utf8");
+  fs.renameSync(tmp, dest);
+  return true;
 }
 
 export function store(cacheDir: string, doc: TexDocument, target: TexEnv, r: LeanifyResult) {
