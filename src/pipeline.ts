@@ -14,6 +14,7 @@ import { JobFile, LeanifyResult, Submission, Strengthening } from "./agent/types
 import { cacheDirFor, contextHash, meaningHash, leanVerified, lookup, previousCertificate, statementHash, store } from "./cache";
 import { validateExploreDisk, validateSubmission, validateVerification } from "./util/validate";
 import { AuthError, CancelledError } from "./util/errors";
+import { buildLibraryIndex, INDEX_FILE, LibraryIndex } from "./lean/librarySearch";
 
 export interface PipelineOptions {
   texText: string;
@@ -86,12 +87,13 @@ export function resolveSummaryPath(file: string, baseDir: string): string {
 
 /** The author's library as offered to the model, or undefined if none is configured. */
 export function loadLibrary(cfg: LeanifyConfig, baseDir: string, log: (s: string) => void = () => {}): LibraryContext | undefined {
-  const { imports, summaryFile } = cfg.library;
+  const { imports, summaryFile, sourceDirs } = cfg.library;
   if (!imports.length) {
-    if (summaryFile) log("leanify.library.summaryFile is set but leanify.library.imports is empty: the library is not used.");
+    if (summaryFile || sourceDirs.length) log("leanify.library.summaryFile or sourceDirs is set but leanify.library.imports is empty: the library is not used.");
     return undefined;
   }
-  if (!summaryFile) return { imports };
+  const index = loadLibraryIndex(sourceDirs, imports, baseDir, log);
+  if (!summaryFile) return { imports, index };
   const p = resolveSummaryPath(summaryFile, baseDir);
   let text: string;
   try { text = fs.readFileSync(p, "utf8"); } catch (e: any) {
@@ -101,7 +103,33 @@ export function loadLibrary(cfg: LeanifyConfig, baseDir: string, log: (s: string
     log(`The library summary ${p} has ${text.length} characters; only the first ${MAX_LIBRARY_SUMMARY} are sent.`);
     text = text.slice(0, MAX_LIBRARY_SUMMARY) + "\n[... summary truncated: use #check / #print for the rest]";
   }
-  return { imports, summary: text.trim() };
+  return { imports, summary: text.trim(), index };
+}
+
+/**
+ * Index the library sources in `sourceDirs` (paths resolved like the summary file) for the
+ * `library_search` tool; undefined when none are configured or nothing importable is found.
+ */
+export function loadLibraryIndex(sourceDirs: string[], imports: string[], baseDir: string, log: (s: string) => void = () => {}): LibraryIndex | undefined {
+  if (!sourceDirs.length) return undefined;
+  const dirs = sourceDirs.map((d) => resolveSummaryPath(d, baseDir));
+  for (const d of dirs) {
+    if (!fs.existsSync(d) || !fs.statSync(d).isDirectory()) throw new Error(`leanify.library.sourceDirs: not a folder: ${d}`);
+  }
+  const index = buildLibraryIndex(dirs, imports);
+  const decls = index.entries.filter((e) => e.kind !== "module").length;
+  if (!decls) {
+    log(`leanify.library.sourceDirs: no declarations found in modules under ${imports.join(", ")} (checked ${dirs.join(", ")}); library_search is off.`);
+    return undefined;
+  }
+  return index;
+}
+
+/** Put the library index in a job directory; returns whether the job gets the library_search tool. */
+function writeIndex(jobDir: string, library?: LibraryContext): boolean {
+  if (!library?.index) return false;
+  fs.writeFileSync(path.join(jobDir, INDEX_FILE), JSON.stringify(library.index), "utf8");
+  return true;
 }
 
 const sameImports = (a: string[] | undefined, b: string[]) => JSON.stringify([...(a ?? [])].sort()) === JSON.stringify([...b].sort());
@@ -168,7 +196,8 @@ export async function runCheck(o: PipelineOptions): Promise<LeanifyResult> {
   const runner = makeRunner(o.config.runner);
   o.log(`Lean runner: ${runner.describe()}`);
   const library = loadLibrary(o.config, path.dirname(path.resolve(o.texFile)), o.log);
-  if (library) o.log(`Library: ${library.imports.join(", ")}${library.summary ? ` (summary of ${library.summary.length} characters)` : " (no summary)"}`);
+  if (library) o.log(`Library: ${library.imports.join(", ")}${library.summary ? ` (summary of ${library.summary.length} characters)` : " (no summary)"}` +
+    `${library.index ? `; library_search over ${library.index.entries.filter((e) => e.kind !== "module").length} declarations` : ""}`);
   const lv = await leanVersion(runner, JSON.stringify(o.config.runner), o.signal);
   o.log(lv.split("\n").join(" | "));
   const axioms = contextAxioms(doc, target);
@@ -177,6 +206,7 @@ export async function runCheck(o: PipelineOptions): Promise<LeanifyResult> {
   fs.mkdirSync(jobDir, { recursive: true });
   ensureGitignore(leanifyDir);
   const job: JobFile = { id, mode: "main", runner: o.config.runner, contextAxioms: axioms.map((a) => ({ name: a.name, texRef: a.texRef })), libraryImports: library?.imports, maxRejections: 3 };
+  if (writeIndex(jobDir, library)) job.librarySearch = true;
   fs.writeFileSync(path.join(jobDir, "job.json"), JSON.stringify(job, null, 2), "utf8");
   o.log(`Job directory: ${jobDir}`);
   const backend = {
@@ -270,6 +300,7 @@ export async function runCheck(o: PipelineOptions): Promise<LeanifyResult> {
     const ejob: JobFile = { ...job, id: `${id}_x`, mode: "explore", libraryImports: result.libraryImports };
     const eDir = path.join(leanifyDir, "jobs", ejob.id);
     fs.mkdirSync(eDir, { recursive: true });
+    ejob.librarySearch = writeIndex(eDir, library) || undefined;
     fs.writeFileSync(path.join(eDir, "job.json"), JSON.stringify(ejob, null, 2), "utf8");
     const erun = await runBackend({
       ...backend, job: ejob, jobDir: eDir, systemPrompt: fs.readFileSync(path.join(o.extensionRoot, "prompts", "explore.md"), "utf8"),

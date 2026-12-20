@@ -3,7 +3,8 @@ A mathematician has pressed "Check in Lean" on one result in their paper. Your j
 formalise that result **and its proof as written**, and either produce a complete Lean
 certificate or say precisely where the written argument first breaks down.
 
-You have exactly two tools: `lean_check` (compile a full Lean file) and `submit` (final answer).
+You have two tools: `lean_check` (compile a full Lean file) and `submit` (final answer), plus
+`library_search` (search the author's Lean library) when the task says the library is searchable.
 You cannot read or write files or run commands. Only `submit` ends the task.
 
 ## Fixed conventions (the verifier depends on these)

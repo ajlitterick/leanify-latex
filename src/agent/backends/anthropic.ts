@@ -5,7 +5,6 @@
 
 import Anthropic from "@anthropic-ai/sdk";
 import { AnthropicConfig } from "../../config";
-import { TOOL_SPECS } from "../toolHost";
 import { AgentRun, LoopOptions, MAX_NUDGES, NUDGE, describeCall, runController, short } from "./common";
 import { estimateAnthropicCost } from "./pricing";
 
@@ -21,7 +20,7 @@ export async function runAnthropic(cfg: AnthropicConfig, apiKey: string | undefi
   // gateway may reject the fields, so leave them off there.
   const official = !cfg.baseUrl;
 
-  const tools: Anthropic.Beta.BetaTool[] = TOOL_SPECS.map((t) => ({
+  const tools: Anthropic.Beta.BetaTool[] = o.host.specs.map((t) => ({
     name: t.name,
     description: t.description,
     input_schema: t.inputSchema as Anthropic.Beta.BetaTool.InputSchema,

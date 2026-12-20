@@ -306,6 +306,13 @@
           "order": 46,
           "markdownDescription": "A Markdown file describing the library's definitions and main theorems, sent to the model with each check so it knows what to reuse. Relative paths are taken from the `.tex` file's folder; `~` is allowed. Generate one with `node dist/cli.js library-summary <library folder> --out <file>`, and edit it freely."
         },
+        "leanify.library.sourceDirs": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "order": 47,
+          "markdownDescription": "Folders containing the library's `.lean` sources (the folder whose subfolders match the module names, e.g. the repository root). When set, the model gets a `library_search` tool that searches every public declaration of the modules in `#leanify.library.imports#` by name, signature and docstring, so the summary file can stay short. Relative paths are taken from the `.tex` file's folder; `~` is allowed."
+        },
         "leanify.runner.mode": {
           "type": "string",
           "enum": [

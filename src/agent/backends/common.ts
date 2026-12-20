@@ -47,5 +47,6 @@ export function runController(signal: AbortSignal | undefined, timeoutMinutes: n
 export function describeCall(name: string, input: any): string {
   if (name === "lean_check") return `-> lean_check (${String(input?.code ?? "").split("\n").length} lines)`;
   if (name === "submit") return `-> submit (${input?.verdict ?? "?"})`;
+  if (name === "library_search") return `-> library_search (${String(input?.query ?? "")})`;
   return `-> ${name}`;
 }

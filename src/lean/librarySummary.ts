@@ -85,6 +85,61 @@ function docAbove(rawLines: string[], cleanLines: string[], start: number): stri
   return all.length ? collapse(all[all.length - 1][1]) : undefined;
 }
 
+/** One public declaration of a library module, for `library_search`. */
+export interface LibraryDecl {
+  module: string;
+  kind: string;               // def, theorem (also for lemma), structure, class, instance, ...
+  name: string;               // fully qualified, as far as the line-based parse can tell
+  signature: string;          // the header after the name (binders and type), collapsed and clipped
+  doc?: string;
+  line: number;               // 1-based line in the source file
+}
+
+/**
+ * The public declarations of one Lean source file, with fully qualified names, signatures and
+ * docstrings. Same parse as `summariseModule` (column-0 declarations, `namespace`/`section`/`end`
+ * tracking); anonymous instances and notation are skipped.
+ */
+export function moduleDeclarations(module: string, raw: string): LibraryDecl[] {
+  const clean = stripLeanComments(raw);
+  const rawLines = raw.split("\n");
+  const cleanLines = clean.split("\n");
+  const scopes: { ns: string[] }[] = [];
+  const ns = () => scopes.flatMap((s) => s.ns);
+  const out: LibraryDecl[] = [];
+  const starts: number[] = [];
+  cleanLines.forEach((l, i) => { if (/^\S/.test(l)) starts.push(i); });
+  for (let k = 0; k < starts.length; k++) {
+    const s = starts[k];
+    const e = k + 1 < starts.length ? starts[k + 1] : cleanLines.length;
+    const text = cleanLines.slice(s, e).join("\n");
+    const first = cleanLines[s].trim();
+    const nsm = /^namespace\s+([\w.'«»]+)/.exec(first);
+    if (nsm) { scopes.push({ ns: nsm[1].split(".") }); continue; }
+    if (/^(noncomputable\s+)?section\b/.test(first)) { scopes.push({ ns: [] }); continue; }
+    if (/^end\b/.test(first)) { scopes.pop(); continue; }
+    const m = DECL.exec(text);
+    if (!m) continue;
+    const [, , mods, kwRaw, after] = m;
+    if (/\bprivate\b/.test(mods)) continue;
+    const kw = collapse(kwRaw);
+    const h = collapse(splitHeader(after).header);
+    const nm = /^([^\s:({[⦃]+)(.*)$/s.exec(h);
+    if (!nm || (kw === "instance" && /^[:\[({]/.test(h))) continue;
+    const name = nm[1].startsWith("_root_.") ? nm[1].slice(7) : [...ns(), nm[1]].join(".");
+    out.push({
+      module, kind: kw === "lemma" ? "theorem" : kw, name,
+      signature: clip(nm[2].trim(), MAX_HEADER), doc: docAbove(rawLines, cleanLines, s), line: s + 1,
+    });
+  }
+  return out;
+}
+
+/** The module docstring of a source file (for indexing), if any. */
+export function moduleDocOf(raw: string): string | undefined {
+  return moduleDoc(raw);
+}
+
 /** Summarise one Lean source file. */
 export function summariseModule(module: string, raw: string, opts: SummaryOptions = {}): ModuleSummary {
   const withThms = opts.theorems !== false;

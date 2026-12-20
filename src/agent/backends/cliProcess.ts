@@ -33,9 +33,13 @@ export interface CliBackendOptions {
   mcpServerScript: string;     // absolute path of dist/mcpServer.js
   nodeExecutable: string;      // node, or VS Code's Electron with ELECTRON_RUN_AS_NODE=1
   toolTimeoutMs: number;
+  /** Names of the leanify tools to allow (default lean_check and submit). */
+  tools?: string[];
   log: (line: string) => void;
   signal?: AbortSignal;
 }
+
+export const DEFAULT_TOOLS = ["lean_check", "submit"];
 
 /** MCP server entry for the leanify tools, in the `command`/`args`/`env` shape all three CLIs share. */
 export const leanifyMcpServer = (nodeExecutable: string, mcpServerScript: string, jobDir: string) => ({

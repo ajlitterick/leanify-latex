@@ -12,6 +12,7 @@ import { parseTex } from "./tex/parse";
 import { cacheDirFor } from "./cache";
 import { buildBlueprint, renderBlueprintHtml, renderDot, renderText } from "./blueprint";
 import { summariseLibrary } from "./lean/librarySummary";
+import { buildLibraryIndex, formatHits, searchIndex } from "./lean/librarySearch";
 import { writeShare, compileShared, zipFolder, shareProjectFrom } from "./share";
 
 const USAGE = `usage:
@@ -27,6 +28,9 @@ const USAGE = `usage:
   leanify library-summary DIR [--out FILE] [--roots A,B] [--brief | --no-theorems] [--no-docs]
                                              Markdown summary of a Lean library's definitions and
                                              theorems, for library.summaryFile (runs nothing)
+  leanify library-search DIR QUERY [--roots A,B] [--module M] [--limit N]
+                                             what the model's library_search tool returns for QUERY
+                                             (runs nothing)
   leanify verify FILE.lean [--claimed certified]
   leanify probe FILE.lean h1 h2 ...          recompile without each hypothesis
 common options:
@@ -45,7 +49,7 @@ function usage(): never {
   process.exit(2);
 }
 
-const VALUE_FLAGS = new Set(["--config", "--provider", "--preset", "--model", "--claimed", "--context", "--html", "--dot", "--out", "--roots", "--zip", "--rename-import", "--library-url", "--check-project", "--jobs"]);
+const VALUE_FLAGS = new Set(["--config", "--provider", "--preset", "--model", "--claimed", "--context", "--html", "--dot", "--out", "--roots", "--zip", "--rename-import", "--library-url", "--check-project", "--jobs", "--module", "--limit"]);
 
 function positionalArgs(args: string[]): string[] {
   const out: string[] = [];
@@ -146,6 +150,17 @@ async function main() {
       catch (e) { console.error(String(e instanceof Error ? e.message : e)); process.exit(1); }
     }
     process.exit(failed ? 1 : 0);
+  }
+  if (cmd === "library-search") {
+    const [dir, ...words] = positionalArgs(args);
+    if (!dir || !words.length) usage();
+    if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) { console.error(`not a folder: ${dir}`); process.exit(2); }
+    const roots = opt(args, "--roots")?.split(",").map((s) => s.trim()).filter(Boolean) ?? [];
+    const query = words.join(" ");
+    const limit = opt(args, "--limit");
+    const index = buildLibraryIndex([dir], roots);
+    process.stdout.write(formatHits(query, searchIndex(index, query, { module: opt(args, "--module"), limit: limit ? Number(limit) : undefined })) + "\n");
+    return;
   }
   if (cmd === "library-summary") {
     const dir = positionalArgs(args)[0] ?? usage();

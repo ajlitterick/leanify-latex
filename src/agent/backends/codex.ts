@@ -5,7 +5,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { CodexConfig } from "../../config";
 import { AgentRun, describeCall, short } from "./common";
-import { CliBackendOptions, firstLine, leanifyMcpServer, runCliProcess } from "./cliProcess";
+import { CliBackendOptions, DEFAULT_TOOLS, firstLine, leanifyMcpServer, runCliProcess } from "./cliProcess";
 
 export interface CodexOptions extends CliBackendOptions {
   cfg: CodexConfig;
@@ -20,7 +20,7 @@ const DISABLED_FEATURES = [
 const toml = (v: string | string[]) => JSON.stringify(v);
 const tomlTable = (t: Record<string, string>) => `{${Object.entries(t).map(([k, v]) => `${k}=${toml(v)}`).join(",")}}`;
 
-export function codexArgs(o: Pick<CodexOptions, "cfg" | "jobDir" | "mcpServerScript" | "nodeExecutable" | "toolTimeoutMs">, sysPath: string): string[] {
+export function codexArgs(o: Pick<CodexOptions, "cfg" | "jobDir" | "mcpServerScript" | "nodeExecutable" | "toolTimeoutMs" | "tools">, sysPath: string): string[] {
   const mcp = leanifyMcpServer(o.nodeExecutable, o.mcpServerScript, o.jobDir);
   const overrides = [
     // Our system prompt replaces Codex's coding-agent instructions.
@@ -31,7 +31,7 @@ export function codexArgs(o: Pick<CodexOptions, "cfg" | "jobDir" | "mcpServerScr
     `mcp_servers.leanify.command=${toml(mcp.command)}`,
     `mcp_servers.leanify.args=${toml(mcp.args)}`,
     `mcp_servers.leanify.env=${tomlTable(mcp.env)}`,
-    `mcp_servers.leanify.enabled_tools=${toml(["lean_check", "submit"])}`,
+    `mcp_servers.leanify.enabled_tools=${toml(o.tools ?? DEFAULT_TOOLS)}`,
     // Without this, `codex exec` rejects MCP calls, since nobody is there to approve them.
     `mcp_servers.leanify.default_tools_approval_mode="approve"`,
     `mcp_servers.leanify.tool_timeout_sec=${Math.ceil(o.toolTimeoutMs / 1000)}`,

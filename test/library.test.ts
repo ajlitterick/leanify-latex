@@ -14,9 +14,9 @@ const withProject = { runner: { projectPath: "/p" } };
 
 describe("library config", () => {
   it("defaults to no library and validates entries", () => {
-    expect(mergeConfig({}).library).toEqual({ imports: [], summaryFile: "" });
-    const c = mergeConfig({ library: { imports: [" MyLib ", "", "Other.Sub"], summaryFile: "lib.md" } });
-    expect(c.library).toEqual({ imports: ["MyLib", "Other.Sub"], summaryFile: "lib.md" });
+    expect(mergeConfig({}).library).toEqual({ imports: [], summaryFile: "", sourceDirs: [] });
+    const c = mergeConfig({ library: { imports: [" MyLib ", "", "Other.Sub"], summaryFile: "lib.md", sourceDirs: [" ~/lib ", ""] } });
+    expect(c.library).toEqual({ imports: ["MyLib", "Other.Sub"], summaryFile: "lib.md", sourceDirs: ["~/lib"] });
     expect(mergeConfig({ library: { imports: "MyLib" } }).library.imports).toEqual([]);
   });
 

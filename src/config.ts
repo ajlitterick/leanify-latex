@@ -71,6 +71,7 @@ export interface OpenAIConfig {
 export interface LibraryConfig {
   imports: string[];          // modules (and their submodules) a submission may import, e.g. ["CompleteReducibility"]
   summaryFile: string;        // markdown summary of the library sent to the model ("" = none); see `leanify library-summary`
+  sourceDirs: string[];       // folders with the library's .lean sources, indexed for the `library_search` tool ([] = no search)
 }
 
 export interface LeanifyConfig {
@@ -123,7 +124,7 @@ export const defaultRunner: RunnerConfig = {
 
 export const defaultConfig: LeanifyConfig = {
   runner: defaultRunner,
-  library: { imports: [], summaryFile: "" },
+  library: { imports: [], summaryFile: "", sourceDirs: [] },
   agent: { provider: "claude-code", timeoutMinutes: 30, maxTurns: 60 },
   claudeCode: { executable: "claude", model: "", maxBudgetUsd: 0 },
   codex: { executable: "codex", model: "", reasoningEffort: "" },
@@ -173,6 +174,7 @@ export function mergeConfig(partial: unknown): LeanifyConfig {
     library: {
       imports: strArrOr(lib.imports, d.library.imports).map((m) => m.trim()).filter(Boolean),
       summaryFile: strOr(lib.summaryFile, d.library.summaryFile),
+      sourceDirs: strArrOr(lib.sourceDirs, d.library.sourceDirs).map((x) => x.trim()).filter(Boolean),
     },
     agent: {
       provider,

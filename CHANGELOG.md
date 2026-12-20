@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **`library_search` tool.** With the new setting `leanify.library.sourceDirs`, the model gets a third
+  tool that searches every public declaration of the configured library modules by name, signature and
+  docstring (an index built from the sources at each check). The summary file no longer has to list a
+  large library: before, anything cut to fit the 120,000-character limit was invisible to the model, which
+  then reported notions the library has (good primes, conjugacy of maximal tori) as missing. New CLI
+  command `leanify library-search DIR QUERY` shows what the tool returns.
+
 - `leanify share` now makes the shared `lean/` folder a Lake project (`lakefile.toml`, `lean-toolchain`)
   pinned to the versions in `--check-project`: the library from `--library-url` at the checked-out
   commit, or Mathlib at the project's version. The README gives the steps to build and open it in VS

@@ -80,5 +80,7 @@ export interface JobFile {
   contextAxioms: { name: string; texRef: string }[];
   /** Modules of the author's own Lean library that submissions may import (besides Mathlib). */
   libraryImports?: string[];
+  /** True when the job directory holds a library index (`library-index.json`): the `library_search` tool is offered. */
+  librarySearch?: boolean;
   maxRejections: number;
 }

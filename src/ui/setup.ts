@@ -26,6 +26,7 @@ export function getConfig(): LeanifyConfig {
     library: {
       imports: c.get<string[]>("library.imports", d.library.imports).map((m) => m.trim()).filter(Boolean),
       summaryFile: c.get("library.summaryFile", d.library.summaryFile),
+      sourceDirs: c.get<string[]>("library.sourceDirs", d.library.sourceDirs).map((x) => x.trim()).filter(Boolean),
     },
     agent: {
       provider: c.get<ProviderId>("provider", d.agent.provider),

@@ -1,4 +1,5 @@
-// Pick the model backend. Whatever the provider, the model only ever gets lean_check and submit,
+// Pick the model backend. Whatever the provider, the model only ever gets lean_check and submit (and
+// library_search when a library index is configured),
 // and every submission is verified by the same ToolHost.
 
 import * as fs from "fs";
@@ -6,7 +7,7 @@ import * as path from "path";
 import { LeanifyConfig, Secrets } from "../../config";
 import { LeanRunner } from "../../lean/runner";
 import { JobFile } from "../types";
-import { ToolHost } from "../toolHost";
+import { ToolHost, toolNames } from "../toolHost";
 import { AgentRun } from "./common";
 import { runClaudeCode } from "./claudeCode";
 import { runCodex } from "./codex";
@@ -40,7 +41,7 @@ export async function runBackend(o: BackendOptions): Promise<AgentRun> {
     const cli = {
       timeoutMinutes: agent.timeoutMinutes, jobDir: o.jobDir,
       systemPrompt: o.systemPrompt, task: o.task, mcpServerScript: o.mcpServerScript,
-      nodeExecutable: o.nodeExecutable, toolTimeoutMs: (o.config.runner.timeoutSeconds + 180) * 1000,
+      nodeExecutable: o.nodeExecutable, toolTimeoutMs: (o.config.runner.timeoutSeconds + 180) * 1000, tools: toolNames(o.job),
       log: o.log, signal: o.signal,
     };
     if (agent.provider === "codex") return runCodex({ ...cli, cfg: o.config.codex });

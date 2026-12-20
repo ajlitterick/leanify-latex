@@ -116,6 +116,7 @@ export function notesFor(doc: TexDocument, target: TexEnv): Note[] {
 export interface LibraryContext {
   imports: string[];
   summary?: string;           // contents of `leanify.library.summaryFile`, already clipped
+  index?: import("../lean/librarySearch").LibraryIndex;  // from `leanify.library.sourceDirs`: the library_search tool is offered
 }
 
 /** Prompt section describing the author's library ("" when none is configured). */
@@ -130,7 +131,12 @@ export function librarySection(lib?: LibraryContext): string {
     `so in \`formalisation_notes\`). Use the library's theorems like Mathlib's: they are ordinary proved results, not ` +
     `axioms. Some may still depend on \`sorry\`; \`#print axioms <name>\` shows this, and a proof using one cannot be certified. ` +
     `Read exact signatures with \`#check @Name\` and \`#print Name\` in a \`lean_check\`.` +
+    (lib.index ? `\n\nYou also have the \`library_search\` tool, which searches every declaration of these modules by name, signature and ` +
+      `docstring. ${lib.summary ? "The summary below is only a selection: " : ""}before deciding that the library lacks a notion or a ` +
+      `standard fact (a definition, conjugacy of something, a decomposition), search for it with a few words, and try a synonym or ` +
+      `a part of a name if the first search finds nothing. Say in \`first_problem\` which searches you made if you conclude it is missing.` : "") +
     (lib.summary ? `\n\nSummary of the library (written by the author or generated from its source; names are fully qualified):\n\n${lib.summary}` :
+      lib.index ? `\n\nNo summary of the library is given: find what you need with \`library_search\`, then \`#check\`.` :
       `\n\nNo summary of the library is available: explore it with \`#check\`, \`#print\` and \`open ... in #check\`.`);
 }
 

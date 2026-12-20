@@ -4,7 +4,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { ClaudeCodeConfig } from "../../config";
 import { AgentRun, short } from "./common";
-import { CliBackendOptions, firstLine, leanifyMcpServer, runCliProcess } from "./cliProcess";
+import { CliBackendOptions, DEFAULT_TOOLS, firstLine, leanifyMcpServer, runCliProcess } from "./cliProcess";
 
 export interface ClaudeCodeOptions extends CliBackendOptions {
   cfg: ClaudeCodeConfig;
@@ -23,7 +23,7 @@ export function runClaudeCode(o: ClaudeCodeOptions): Promise<AgentRun> {
     "--output-format", "stream-json", "--verbose",
     "--strict-mcp-config", "--mcp-config", mcpPath,
     "--tools", "",
-    "--allowedTools", "mcp__leanify__lean_check,mcp__leanify__submit",
+    "--allowedTools", (o.tools ?? DEFAULT_TOOLS).map((t) => `mcp__leanify__${t}`).join(","),
     "--system-prompt-file", sysPath,
     "--no-session-persistence",
   ];
@@ -42,7 +42,7 @@ export function runClaudeCode(o: ClaudeCodeOptions): Promise<AgentRun> {
         if (c.type === "text" && c.text?.trim()) o.log(`Claude: ${short(c.text, 300)}`);
         else if (c.type === "tool_use") {
           const nm = String(c.name).replace(/^mcp__leanify__/, "");
-          o.log(nm === "lean_check" ? `-> lean_check (${String(c.input?.code ?? "").split("\n").length} lines)` : `-> ${nm} (${c.input?.verdict ?? ""})`);
+          o.log(nm === "lean_check" ? `-> lean_check (${String(c.input?.code ?? "").split("\n").length} lines)` : nm === "library_search" ? `-> library_search (${String(c.input?.query ?? "")})` : `-> ${nm} (${c.input?.verdict ?? ""})`);
         }
       }
     } else if (ev.type === "user") {

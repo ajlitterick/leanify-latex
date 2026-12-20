@@ -6,7 +6,7 @@ import * as path from "path";
 import * as readline from "readline";
 import { makeRunner } from "../lean/runner";
 import { JobFile } from "../agent/types";
-import { ToolHost, TOOL_SPECS } from "../agent/toolHost";
+import { ToolHost } from "../agent/toolHost";
 import pkg from "../../package.json";
 
 const jobDir = process.env.LEANIFY_JOB ?? process.argv[2];
@@ -32,7 +32,7 @@ async function handle(req: any) {
     case "ping":
       return send({ jsonrpc: "2.0", id, result: {} });
     case "tools/list":
-      return send({ jsonrpc: "2.0", id, result: { tools: TOOL_SPECS.map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema })) } });
+      return send({ jsonrpc: "2.0", id, result: { tools: host.specs.map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema })) } });
     case "tools/call": {
       const r = await host.call(String(params?.name), params?.arguments ?? {});
       return send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: r.text }], isError: r.isError } });

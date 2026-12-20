@@ -5,7 +5,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { AntigravityConfig } from "../../config";
 import { AgentRun, describeCall, short } from "./common";
-import { CliBackendOptions, firstLine, leanifyMcpServer, runCliProcess } from "./cliProcess";
+import { CliBackendOptions, DEFAULT_TOOLS, firstLine, leanifyMcpServer, runCliProcess } from "./cliProcess";
 
 export interface AntigravityOptions extends CliBackendOptions {
   cfg: AntigravityConfig;
@@ -26,6 +26,11 @@ export const ANTIGRAVITY_SETTINGS = {
   },
 };
 
+/** `ANTIGRAVITY_SETTINGS` with the allow list for the given leanify tools. */
+export function antigravitySettings(tools: string[] = DEFAULT_TOOLS) {
+  return { ...ANTIGRAVITY_SETTINGS, permissions: { ...ANTIGRAVITY_SETTINGS.permissions, allow: tools.map((t) => `mcp(leanify/${t})`) } };
+}
+
 const AUTH_RE = /authentication required|not authenticated|unauthenticated|\b401\b/i;
 
 export function runAntigravity(o: AntigravityOptions): Promise<AgentRun> {
@@ -41,14 +46,14 @@ export function runAntigravity(o: AntigravityOptions): Promise<AgentRun> {
       leanify: {
         ...leanifyMcpServer(o.nodeExecutable, o.mcpServerScript, o.jobDir),
         timeoutSeconds: Math.ceil(o.toolTimeoutMs / 1000),
-        enabledTools: ["lean_check", "submit"],
-        tools: { lean_check: { eager: true }, submit: { eager: true } },
+        enabledTools: o.tools ?? DEFAULT_TOOLS,
+        tools: Object.fromEntries((o.tools ?? DEFAULT_TOOLS).map((t) => [t, { eager: true }])),
       },
     },
   };
   fs.writeFileSync(path.join(agentsDir, "mcp_config.json"), JSON.stringify(mcpConfig, null, 2), "utf8");
   const settingsPath = path.join(o.jobDir, "agy-settings.json");
-  fs.writeFileSync(settingsPath, JSON.stringify(ANTIGRAVITY_SETTINGS, null, 2), "utf8");
+  fs.writeFileSync(settingsPath, JSON.stringify(antigravitySettings(o.tools), null, 2), "utf8");
 
   const args = ["--input-format", "stream-json", "--output-format", "stream-json", "--settings", settingsPath, "--disable-slash-commands"];
   if (o.cfg.model) args.push("--model", o.cfg.model);

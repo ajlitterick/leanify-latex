@@ -4,7 +4,6 @@
 import OpenAI from "openai";
 import type { ChatCompletionMessageParam, ChatCompletionTool } from "openai/resources/chat/completions";
 import { OpenAIConfig, OPENAI_PRESETS } from "../../config";
-import { TOOL_SPECS } from "../toolHost";
 import { AgentRun, LoopOptions, MAX_NUDGES, NUDGE, describeCall, runController, short } from "./common";
 
 export async function runOpenAI(cfg: OpenAIConfig, apiKey: string | undefined, o: LoopOptions): Promise<AgentRun> {
@@ -17,7 +16,7 @@ export async function runOpenAI(cfg: OpenAIConfig, apiKey: string | undefined, o
     timeout: 15 * 60 * 1000,
   });
 
-  const tools: ChatCompletionTool[] = TOOL_SPECS.map((t) => ({
+  const tools: ChatCompletionTool[] = o.host.specs.map((t) => ({
     type: "function",
     function: { name: t.name, description: t.description, parameters: t.inputSchema },
   }));

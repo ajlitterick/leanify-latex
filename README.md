@@ -111,6 +111,7 @@ check your provider's data policy.
 | `leanify.runner.timeoutSeconds` | time limit for one compile |
 | `leanify.library.imports` | modules of your own Lean library the model may import (see below) |
 | `leanify.library.summaryFile` | a Markdown summary of that library, sent with each check |
+| `leanify.library.sourceDirs` | folders with the library's sources, searched by the model's `library_search` tool |
 
 ## Your own Lean library
 
@@ -131,7 +132,17 @@ let the model import it:
    not at all (`--no-theorems`). At most 120,000 characters (about 30,000 tokens) are sent with each check,
    so for a large library pick the relevant modules with `--roots`, or edit the file by hand: a few lines
    on conventions and pitfalls help the model more than a long list of lemmas.
-4. Run *Leanify: Test Lean connection*, which also checks that the library imports.
+4. For a library too large to summarise, also set `leanify.library.sourceDirs` to the folder(s) holding its
+   sources (the folder whose subfolders match the module names, e.g. the repository root). The model then
+   gets a third tool, `library_search`, which searches every public declaration of the modules in
+   `leanify.library.imports` by name, signature and docstring, and is told to search before concluding that
+   the library lacks something. The summary can then be short: conventions, the main results the paper
+   needs, and anything a search would not find. The index is rebuilt from the sources at each check, and
+   you can try a query yourself:
+   ```
+   node dist/cli.js library-search path/to/library good char --roots CompleteReducibility
+   ```
+5. Run *Leanify: Test Lean connection*, which also checks that the library imports.
 
 Put these settings in the workspace settings of the papers that use the library. The model is told to use
 the library's definitions when they agree with the paper's. Library theorems are ordinary proved results,

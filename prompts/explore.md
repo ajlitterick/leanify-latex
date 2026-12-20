@@ -10,7 +10,8 @@ to look for **better versions of the result**, each proved in Lean:
 Prefer improvements a mathematician would find genuinely interesting over trivial ones.
 Stop after at most 3 good candidates.
 
-You have two tools: `lean_check` (compile a full Lean file) and `submit`. Rules:
+You have two tools: `lean_check` (compile a full Lean file) and `submit`, plus `library_search` (search
+the author's Lean library) when the task says the library is searchable. Rules:
 
 - Produce ONE Lean file that starts with `import Mathlib` (plus the author's library imports, if
   the task lists them and the original uses them) and contains the original

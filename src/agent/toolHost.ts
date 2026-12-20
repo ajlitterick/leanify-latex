@@ -8,6 +8,7 @@ import { LeanRunner } from "../lean/runner";
 import { formatDiagnostics } from "../lean/diagnostics";
 import { LEAN_IDENT, staticCheck, verifyCode, verifyStrengthenings, Verdict } from "../lean/verify";
 import { JobFile, Submission } from "./types";
+import { INDEX_FILE, LibraryIndex, MAX_SEARCH_LIMIT, formatHits, readLibraryIndex, searchIndex } from "../lean/librarySearch";
 
 export const VERDICTS = ["certified", "refuted", "step_failed", "statement_only", "unformalisable"] as const;
 const PROBLEM_KINDS = ["false_statement", "false_step", "gap", "unjustified_step", "missing_mathlib", "cited_literature", "computation", "ambiguous_statement", "other"];
@@ -78,6 +79,34 @@ export const TOOL_SPECS: ToolSpec[] = [
   },
 ];
 
+/** Offered only when the job has a library index (see `leanify.library.sourceDirs`). */
+export const LIBRARY_SEARCH_SPEC: ToolSpec = {
+  name: "library_search",
+  description:
+    "Search the author's Lean library (the modules you may import besides Mathlib) for declarations whose name, signature, " +
+    "docstring or module contains every word of the query, case-insensitively, e.g. \"good char\", \"conjugate maximal torus\", " +
+    "\"Bruhat\", \"centralizerPtsIdeal\". Returns fully qualified names with their source signatures and docstrings, best " +
+    "matches first; module docstrings are included as `module` entries. The library summary in the task is only a " +
+    "selection: search before concluding the library lacks something. Confirm a hit with `#check @Name` in `lean_check`.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      query: { type: "string", description: "Words that must all occur (parts of names are fine: \"Levi conj\" finds isLeviIdeal_conj...)." },
+      module: { type: "string", description: "Optional: only search this module and its submodules." },
+      limit: { type: "integer", description: `Optional: number of results (default 15, at most ${MAX_SEARCH_LIMIT}).` },
+    },
+    required: ["query"],
+  },
+};
+
+/** The tools offered for a job: always lean_check and submit, plus library_search when the job has an index. */
+export function toolSpecs(job?: Pick<JobFile, "librarySearch">): ToolSpec[] {
+  return job?.librarySearch ? [TOOL_SPECS[0], LIBRARY_SEARCH_SPEC, TOOL_SPECS[1]] : TOOL_SPECS;
+}
+
+/** The tool names offered for a job (for the agent CLIs' allow lists). */
+export const toolNames = (job?: Pick<JobFile, "librarySearch">) => toolSpecs(job).map((t) => t.name);
+
 /**
  * Validate a tool input against the minimal shape we rely on. Inputs come from the model and
  * (with eager streaming or OpenAI-compatible servers) are not validated by the provider.
@@ -88,6 +117,11 @@ export function validateInput(name: string, input: unknown): string | undefined 
   const str = (k: string, required = true) =>
     o[k] === undefined ? (required ? `missing "${k}"` : undefined) : typeof o[k] === "string" ? undefined : `"${k}" must be a string`;
   if (name === "lean_check") return str("code");
+  if (name === "library_search") {
+    const errs = [str("query"), str("module", false)].filter(Boolean);
+    if (o.limit !== undefined && (typeof o.limit !== "number" || !Number.isInteger(o.limit) || o.limit < 1)) errs.push(`"limit" must be a positive integer`);
+    return errs.length ? errs.join("; ") : undefined;
+  }
   if (name === "submit") {
     const errs = [str("verdict"), str("lean_code"), str("back_translation"), str("summary"), str("formalisation_notes", false)].filter(Boolean);
     if (!errs.length && !(VERDICTS as readonly string[]).includes(o.verdict as string)) errs.push(`"verdict" must be one of ${VERDICTS.join(", ")}`);
@@ -129,6 +163,7 @@ export class ToolHost {
   private submitCount = 0;
   private rejections = 0;
   private submitLock: Promise<void> = Promise.resolve();
+  private index?: LibraryIndex | null;
   /** True once a submission has been accepted: the agent loop can stop. */
   done = false;
 
@@ -137,17 +172,30 @@ export class ToolHost {
     private log: (s: string) => void = () => {}, private signal?: AbortSignal,
   ) {}
 
+  /** The tools this host serves for its job. */
+  get specs(): ToolSpec[] { return toolSpecs(this.job); }
+
   async call(name: string, input: unknown): Promise<ToolOutcome> {
+    if (name === "library_search" && !this.job.librarySearch) return { text: "unknown tool library_search: no library index is configured for this check", isError: true };
     const bad = validateInput(name, input);
     if (bad) return { text: `Invalid input for ${name}: ${bad}. ${JSON.stringify({ INVALID_INPUT: JSON.stringify(input)?.slice(0, 2000) })}`, isError: true };
     const o = input as Record<string, unknown>;
     try {
       if (name === "lean_check") return await this.leanCheck(o.code as string);
+      if (name === "library_search") return this.librarySearch(o.query as string, o.module as string | undefined, o.limit as number | undefined);
       return await this.submitSerialized(o as unknown as Submission);
     } catch (e: any) {
       this.log(`tool ${name} failed: ${e?.stack ?? e}`);
       return { text: `internal error: ${e?.message ?? e}`, isError: true };
     }
+  }
+
+  private librarySearch(query: string, module?: string, limit?: number): ToolOutcome {
+    if (this.index === undefined) this.index = readLibraryIndex(path.join(this.jobDir, INDEX_FILE)) ?? null;
+    if (!this.index) return { text: `The library index (${INDEX_FILE}) is missing from the job directory.`, isError: true };
+    const r = searchIndex(this.index, query, { module, limit });
+    this.log(`library_search "${query}"${module ? ` in ${module}` : ""}: ${r.total} matches`);
+    return { text: formatHits(query, r), isError: false };
   }
 
   private submitSerialized(s: Submission): Promise<ToolOutcome> {
