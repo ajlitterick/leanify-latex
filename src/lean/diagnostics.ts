@@ -96,3 +96,50 @@ export function formatDiagnostics(ds: LeanDiagnostic[], max = 30): string {
   if (ds.length > max) shown.push(`... (${ds.length - max} more)`);
   return shown.join("\n");
 }
+
+/** Clip one message to `maxChars`, cutting on a line boundary where possible. Lean's "unsolved goals" and
+ *  "type mismatch" messages print the whole local context (often 2-4 KB each), which is the part to drop. */
+export function clipMessage(msg: string, maxChars: number): string {
+  if (msg.length <= maxChars) return msg;
+  const cut = msg.slice(0, maxChars);
+  const nl = cut.lastIndexOf("\n");
+  const keep = nl > maxChars / 2 ? cut.slice(0, nl) : cut;
+  return `${keep}\n  [... ${msg.length - keep.length} more characters of this message omitted]`;
+}
+
+/**
+ * Like `formatDiagnostics`, but bounded in total size. Some agent hosts (Antigravity, for one) replace any tool
+ * result over a few KB by a "truncated, see output.txt" stub that the sandboxed agent cannot open, so a checker
+ * that returns 50 errors with goal states loses the errors altogether. Here errors come first, then info, then
+ * warnings; each message is clipped to `perMessage` characters; and the whole text stays within `maxChars`.
+ * Whatever is dropped is counted, and the output stays in source order.
+ */
+export function formatDiagnosticsBudget(
+  ds: LeanDiagnostic[],
+  opts: { maxChars?: number; perMessage?: number; maxCount?: number } = {},
+): string {
+  const maxChars = opts.maxChars ?? 5000;
+  const perMessage = opts.perMessage ?? 600;
+  const maxCount = opts.maxCount ?? 40;
+  const rank: Record<Severity, number> = { error: 0, info: 1, warning: 2 };
+  const order = ds.map((d, i) => ({ d, i })).sort((a, b) => rank[a.d.severity] - rank[b.d.severity] || a.i - b.i);
+  const keep: { d: LeanDiagnostic; i: number; text: string }[] = [];
+  let used = 0;
+  for (const { d, i } of order) {
+    if (keep.length >= maxCount) break;
+    const text = `${d.line}:${d.col}: ${d.severity}: ${clipMessage(d.message, perMessage)}`;
+    // Leave room for the trailer; always show at least the first diagnostic, however long.
+    if (keep.length > 0 && used + text.length + 1 > maxChars - 200) break;
+    keep.push({ d, i, text });
+    used += text.length + 1;
+  }
+  keep.sort((a, b) => a.i - b.i);
+  const out = keep.map((k) => k.text);
+  const hidden = ds.filter((_, i) => !keep.some((k) => k.i === i));
+  if (hidden.length) {
+    const n = (s: Severity) => hidden.filter((d) => d.severity === s).length;
+    const parts = (["error", "warning", "info"] as Severity[]).filter((s) => n(s)).map((s) => `${n(s)} ${s}${n(s) === 1 ? "" : "s"}`);
+    out.push(`... (${hidden.length} more not shown: ${parts.join(", ")}. Errors are listed first; fix the earliest ones and re-check, since later errors often cascade from them.)`);
+  }
+  return out.join("\n");
+}

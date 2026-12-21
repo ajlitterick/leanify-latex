@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.1
+
+- **Fix: `lean_check` output is now size-bounded.** The tool capped the number of messages (40) but not their
+  size, and Lean's "unsolved goals" / "type mismatch" errors print the whole local context. A check with dozens
+  of errors came to 10 KB or more, and agent hosts such as Antigravity replace a result that large by a
+  "truncated, see output.txt" stub that the sandboxed agent cannot open, so it received no usable errors.
+  `formatDiagnosticsBudget` keeps the text within about 5000 characters: errors first, then info, then
+  warnings; each message clipped to 600 characters; printed in source order; a closing line counts what was
+  left out and says to fix the earliest errors first. The refusal message of `submit` and the static-check
+  notes are bounded the same way.
+
 ## 0.5.0
 
 - **Fix: every `submit` over ssh was rejected with an empty reason.** The remote verification script had a

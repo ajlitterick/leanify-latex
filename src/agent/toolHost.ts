@@ -5,7 +5,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import { LeanRunner } from "../lean/runner";
-import { formatDiagnostics } from "../lean/diagnostics";
+import { formatDiagnosticsBudget } from "../lean/diagnostics";
 import { LEAN_IDENT, staticCheck, verifyCode, verifyStrengthenings, Verdict } from "../lean/verify";
 import { JobFile, Submission } from "./types";
 import { frozenMismatch } from "../frozen";
@@ -225,7 +225,7 @@ export class ToolHost {
     const statics = staticCheck(code, { allowedImports: this.job.libraryImports }).filter((s) => !/no `theorem/.test(s.message));
     const warn = statics.length ? `\nNote - these will be rejected at submit:\n${statics.map((s) => `  line ${s.line}: ${s.message}`).join("\n")}` : "";
     const other = r.diagnostics.length === 0 && r.exitCode !== 0 ? `\n${r.output.slice(0, 2000)}` : "";
-    return { text: `${head} [${r.seconds.toFixed(1)}s]\n${formatDiagnostics(r.diagnostics, 40)}${other}${warn}`, isError: false };
+    return { text: `${head} [${r.seconds.toFixed(1)}s]\n${formatDiagnosticsBudget(r.diagnostics)}${other}${warn.slice(0, 1000)}`, isError: false };
   }
 
   private async submit(s: Submission): Promise<ToolOutcome> {
@@ -275,7 +275,7 @@ export class ToolHost {
       this.rejections++;
       return {
         text: `REFUSED (attempt ${this.rejections}/${this.job.maxRejections}). Independent verification says: ${out.verdict}.\n` +
-          `${out.issues.join("\n")}\n${formatDiagnostics(out.check.diagnostics, 20)}\n` +
+          `${out.issues.join("\n")}\n${formatDiagnosticsBudget(out.check.diagnostics, { maxCount: 20 })}\n` +
           `Fix the Lean code, or submit an honest partial verdict (step_failed / statement_only) with first_problem.`,
         isError: true,
       };
