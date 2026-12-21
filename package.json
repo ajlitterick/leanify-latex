@@ -2,7 +2,7 @@
   "name": "leanify-latex",
   "displayName": "Leanify: check LaTeX theorems in Lean",
   "description": "Check the theorem under your cursor in a LaTeX file with Lean 4 + Mathlib: get a machine-checked certificate, or the first line where the argument breaks. Works with Claude, OpenAI, Gemini, OpenRouter, DeepSeek, Mistral or local models; Lean can run locally or on a remote machine.",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "publisher": "local",
   "license": "MIT",
   "engines": {

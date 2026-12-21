@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
 
 - **Fix: every `submit` over ssh was rejected with an empty reason.** The remote verification script had a
   bash syntax error (`LEAN_PATH=... if ...`) that aborted it right after the first compile, and its
