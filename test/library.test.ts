@@ -70,7 +70,9 @@ describe("loadLibrary", () => {
     expect(resolveSummaryPath("~/x.md", "/a")).toBe(path.join(os.homedir(), "x.md"));
     // An absolute path stays itself (on Windows `/abs` is resolved against the current drive).
     expect(resolveSummaryPath("/abs/x.md", "/a")).toBe(path.resolve("/abs/x.md"));
-    expect(resolveSummaryPath("~\\x.md", "/a")).toBe(path.join(os.homedir(), "x.md"));
+    // `~\x.md` is home on Windows only; on POSIX a backslash is an ordinary file-name character.
+    if (path.sep === "\\") expect(resolveSummaryPath("~\\x.md", "/a")).toBe(path.join(os.homedir(), "x.md"));
+    else expect(resolveSummaryPath("~\\x.md", "/a")).toBe(path.resolve("/a", "~\\x.md"));
   });
 });
 

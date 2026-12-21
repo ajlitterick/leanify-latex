@@ -92,13 +92,14 @@ export function runCliProcess(o: CliProcessOptions): Promise<AgentRun> {
       clearTimeout(timer);
       o.signal?.removeEventListener("abort", onAbort);
       if (buf.trim()) onLine(buf.trim());
-      transcript.end();
       if (stderr.trim()) fs.writeFileSync(path.join(o.jobDir, o.stderrFile), stderr, "utf8");
       let result = o.result(stderr);
       if (timedOut) result = { ...result, ok: false, error: "time limit reached" };
       else if (o.signal?.aborted) result = { ...result, ok: false, error: "cancelled" };
       else if (code !== 0 && !result.error) result = { ...result, ok: false, error: `${o.executable} exited with ${code}: ${short(stderr, 500)}` };
-      resolve(result);
+      // Resolve once transcript.jsonl is fully written: a caller may read it as soon as the run is over.
+      const final = result;
+      transcript.end(() => resolve(final));
     });
     // The task goes on stdin (no argv limits).
     child.stdin!.end(o.stdin, "utf8");
