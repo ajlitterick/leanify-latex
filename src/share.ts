@@ -299,8 +299,33 @@ export async function compileShared(files: string[], project: string, jobs = 4, 
   return out;
 }
 
-/** Zip `dir` into `zipFile` with the system `zip` command (the zip holds the folder itself). */
-export function zipFolder(dir: string, zipFile: string): void {
-  const z = spawnSync("zip", ["-qr", path.resolve(zipFile), path.basename(dir)], { cwd: path.dirname(path.resolve(dir)) });
-  if (z.error || z.status !== 0) throw new Error(`zip failed${z.error ? `: ${z.error.message}` : `: ${z.stderr}`} (is the zip command installed?)`);
+/**
+ * Zip `dir` into `zipFile` (the zip holds the folder itself), with the system `zip` command. Windows has
+ * no `zip`, but Windows 10+ ships bsdtar, which writes zip files (`tar -a`); it is run by its full path
+ * because Git Bash puts GNU tar first on PATH, and GNU tar cannot write zips. A `zip` that exists but
+ * fails is an error: only a missing one falls through to tar.
+ */
+export function zipFolder(
+  dir: string, zipFile: string,
+  deps: { spawn?: typeof spawnSync; platform?: NodeJS.Platform; env?: NodeJS.ProcessEnv } = {},
+): void {
+  const run = deps.spawn ?? spawnSync;
+  const platform = deps.platform ?? process.platform;
+  const cwd = path.dirname(path.resolve(dir));
+  const name = path.basename(dir);
+  const out = path.resolve(zipFile);
+  const z = run("zip", ["-qr", out, name], { cwd });
+  if (!z.error) {
+    if (z.status !== 0) throw new Error(`zip failed: ${z.stderr}`);
+    return;
+  }
+  if (platform === "win32") {
+    const sysRoot = (deps.env ?? process.env).SystemRoot ?? "C:\\Windows";
+    const t = run(path.win32.join(sysRoot, "System32", "tar.exe"), ["-a", "-cf", out, name], { cwd });
+    if (!t.error) {
+      if (t.status !== 0) throw new Error(`tar failed: ${t.stderr}`);
+      return;
+    }
+  }
+  throw new Error(`zip failed: ${z.error.message} (the zip command is not installed${platform === "win32" ? ", and Windows' own tar.exe could not be run" : ""})`);
 }

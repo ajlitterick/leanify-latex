@@ -7,6 +7,7 @@ import * as path from "path";
 import { RunnerConfig } from "../config";
 import { LeanDiagnostic, parseLeanOutput } from "./diagnostics";
 import { killTree } from "../util/proc";
+import { resolveExecutable } from "../util/exec";
 
 export interface CheckResult {
   exitCode: number;          // lean's exit status; 124 = timeout; 255 = ssh failure; -1 = spawn failure
@@ -69,14 +70,18 @@ export function safeModuleName(name: string): string {
   return s.slice(0, 80);
 }
 
-function run(cmd: string, args: string[], opts: { cwd?: string; input?: string; timeoutMs: number; signal?: AbortSignal; env?: NodeJS.ProcessEnv }):
+const LAKE_SETTING = "leanify.runner.lakeExecutable";
+
+function run(cmd: string, args: string[], opts: { cwd?: string; input?: string; timeoutMs: number; signal?: AbortSignal; env?: NodeJS.ProcessEnv; setting?: string }):
   Promise<{ code: number; out: string; timedOut: boolean }> {
   return new Promise((resolve) => {
     let out = "";
     let timedOut = false;
     let child: ChildProcess;
+    const exe = resolveExecutable(cmd, { setting: opts.setting });
+    if (exe.error !== undefined) { resolve({ code: -1, out: exe.error, timedOut: false }); return; }
     try {
-      child = spawn(cmd, args, { cwd: opts.cwd, env: opts.env ?? process.env, windowsHide: true, detached: process.platform !== "win32" });
+      child = spawn(exe.path, args, { cwd: opts.cwd, env: opts.env ?? process.env, windowsHide: true, detached: process.platform !== "win32" });
     } catch (e: any) {
       resolve({ code: -1, out: String(e?.message ?? e), timedOut: false });
       return;
@@ -108,7 +113,7 @@ class LocalRunner implements LeanRunner {
     fs.writeFileSync(abs, code, "utf8");
     const t0 = Date.now();
     const r = await run(this.cfg.lakeExecutable, ["env", "lean", "--json", rel], {
-      cwd: this.cfg.projectPath, timeoutMs: this.cfg.timeoutSeconds * 1000, signal,
+      cwd: this.cfg.projectPath, timeoutMs: this.cfg.timeoutSeconds * 1000, signal, setting: LAKE_SETTING,
     });
     if (!this.cfg.keepFiles) { try { fs.unlinkSync(abs); } catch { /* ignore */ } }
     return {
@@ -133,7 +138,7 @@ class LocalRunner implements LeanRunner {
     const t0 = Date.now();
     try {
       const r1 = await run(this.cfg.lakeExecutable, ["env", "lean", "--json", "-R", subDirRel, "-o", oleanRel, subRel], {
-        cwd: this.cfg.projectPath, timeoutMs: this.cfg.timeoutSeconds * 1000, signal,
+        cwd: this.cfg.projectPath, timeoutMs: this.cfg.timeoutSeconds * 1000, signal, setting: LAKE_SETTING,
       });
       const submission: CheckResult = {
         exitCode: r1.code, timedOut: r1.timedOut, output: r1.out,
@@ -147,7 +152,7 @@ class LocalRunner implements LeanRunner {
       const leanPath = process.env.LEAN_PATH ? `${subDirAbs}${path.delimiter}${process.env.LEAN_PATH}` : subDirAbs;
       const t1 = Date.now();
       const r2 = await run(this.cfg.lakeExecutable, ["env", "lean", "--json", verRel], {
-        cwd: this.cfg.projectPath, timeoutMs: this.cfg.timeoutSeconds * 1000, signal,
+        cwd: this.cfg.projectPath, timeoutMs: this.cfg.timeoutSeconds * 1000, signal, setting: LAKE_SETTING,
         env: { ...process.env, LEAN_PATH: leanPath },
       });
       const harness: CheckResult = {
@@ -163,7 +168,7 @@ class LocalRunner implements LeanRunner {
   }
 
   async versionInfo(signal?: AbortSignal): Promise<string> {
-    const r = await run(this.cfg.lakeExecutable, ["env", "lean", "--version"], { cwd: this.cfg.projectPath, timeoutMs: 60000, signal });
+    const r = await run(this.cfg.lakeExecutable, ["env", "lean", "--version"], { cwd: this.cfg.projectPath, timeoutMs: 60000, signal, setting: LAKE_SETTING });
     let mathlib = "";
     try {
       const man = JSON.parse(fs.readFileSync(path.join(this.cfg.projectPath, "lake-manifest.json"), "utf8"));
@@ -179,6 +184,58 @@ export function shq(s: string): string {
   if (s === "~") return "~";
   if (s.startsWith("~/")) return '~/' + shq(s.slice(2));
   return "'" + s.replace(/'/g, `'\\''`) + "'";
+}
+
+/**
+ * The remote bash script behind `checkWithHarness`: compile the submission to an `.olean`, then compile
+ * the verification harness (`harnessText`, which imports the submission) in a second Lean run.
+ * It prints `__LEANIFY_SUB_RC=<n>__`, `__LEANIFY_HARNESS_START__` and `__LEANIFY_HARNESS_RC=<n>__`
+ * markers that `SshRunner.checkWithHarness` splits the output on, and always cleans up and exits 0.
+ *
+ * Two bash traps to keep in mind (both once made every submit fail with an empty reason):
+ *  - `VAR=value if ...` is a syntax error (an assignment prefix only works on a simple command), and a
+ *    syntax error anywhere in the `if` block aborts the whole script before the clean-up;
+ *  - `$rc1__` is the variable `rc1__`, so a marker needs `${rc1}__`.
+ * `test/runner.test.ts` runs this script through bash to guard both.
+ */
+export function harnessScript(
+  prelude: string, cfg: Pick<RunnerConfig, "subdir" | "warmCommand" | "timeoutSeconds" | "keepFiles">,
+  mod: string, code: string, harnessText: string,
+): string {
+  const subRel = path.posix.join(cfg.subdir, mod + ".lean");
+  const oleanRel = path.posix.join(cfg.subdir, mod + ".olean");
+  const verRel = path.posix.join(cfg.subdir, mod + "_Verify.lean");
+  const subDirRel = path.posix.dirname(subRel);
+  const subB64 = Buffer.from(code, "utf8").toString("base64").replace(/(.{76})/g, "$1\n");
+  const verB64 = Buffer.from(harnessText, "utf8").toString("base64").replace(/(.{76})/g, "$1\n");
+  const t = Math.max(1, Math.trunc(Number(cfg.timeoutSeconds) || 600));
+  const runLean = (args: string) =>
+    `if command -v timeout >/dev/null 2>&1; then timeout ${t} lake env lean ${args}; elif command -v gtimeout >/dev/null 2>&1; then gtimeout ${t} lake env lean ${args}; else lake env lean ${args}; fi`;
+  // The harness needs the submission's directory on LEAN_PATH. `runLean` is an `if`, so the assignment
+  // goes in a subshell with `export`, not in front of the command.
+  const leanPath = `$PWD/${subDirRel.replace(/(["\\$`])/g, "\\$1")}\${LEAN_PATH:+:\$LEAN_PATH}`;
+  return `${prelude}
+mkdir -p ${shq(subDirRel)}
+base64 -d > ${shq(subRel)} <<'__LEANIFY_CODE__'
+${subB64}
+__LEANIFY_CODE__
+${cfg.warmCommand ? `( ${cfg.warmCommand} ) >/dev/null 2>&1 || true` : ""}
+${runLean(`--json -R ${shq(subDirRel)} -o ${shq(oleanRel)} ${shq(subRel)}`)}
+rc1=$?
+echo "__LEANIFY_SUB_RC=\${rc1}__"
+rc2=0
+if [ "$rc1" -eq 0 ]; then
+  base64 -d > ${shq(verRel)} <<'__LEANIFY_VERIFY__'
+${verB64}
+__LEANIFY_VERIFY__
+  echo "__LEANIFY_HARNESS_START__"
+  ( export LEAN_PATH="${leanPath}"; ${runLean(`--json ${shq(verRel)}`)} )
+  rc2=$?
+  echo "__LEANIFY_HARNESS_RC=\${rc2}__"
+fi
+rm -f ${shq(oleanRel)} ${shq(verRel)} ${cfg.keepFiles ? "" : shq(subRel)}
+exit 0
+`;
 }
 
 class SshRunner implements LeanRunner {
@@ -201,7 +258,7 @@ class SshRunner implements LeanRunner {
   private remote(script: string, timeoutMs: number, signal?: AbortSignal) {
     const b64 = Buffer.from(script, "utf8").toString("base64");
     const wrapper = `f=$(mktemp /tmp/leanify.XXXXXX); base64 -d > "$f" <<'__LEANIFY_B64__'\n${b64.replace(/(.{76})/g, "$1\n")}\n__LEANIFY_B64__\nbash "$f" < /dev/null 2>&1; rc=$?; rm -f "$f"; exit $rc\n`;
-    return run(this.cfg.sshExecutable, this.sshArgs(), { input: wrapper, timeoutMs, signal });
+    return run(this.cfg.sshExecutable, this.sshArgs(), { input: wrapper, timeoutMs, signal, setting: "leanify.runner.sshExecutable" });
   }
 
   async check(code: string, name: string, signal?: AbortSignal): Promise<CheckResult> {
@@ -241,33 +298,8 @@ exit $rc
     const oleanRel = path.posix.join(this.cfg.subdir, mod + ".olean");
     const verRel = path.posix.join(this.cfg.subdir, mod + "_Verify.lean");
     const subDirRel = path.posix.dirname(subRel);
-    const subB64 = Buffer.from(code, "utf8").toString("base64").replace(/(.{76})/g, "$1\n");
-    const verB64 = Buffer.from(buildHarness(mod), "utf8").toString("base64").replace(/(.{76})/g, "$1\n");
     const t = Math.max(1, Math.trunc(Number(this.cfg.timeoutSeconds) || 600));
-    const runLean = (args: string) =>
-      `if command -v timeout >/dev/null 2>&1; then timeout ${t} lake env lean ${args}; elif command -v gtimeout >/dev/null 2>&1; then gtimeout ${t} lake env lean ${args}; else lake env lean ${args}; fi`;
-    const script = `${this.prelude()}
-mkdir -p ${shq(subDirRel)}
-base64 -d > ${shq(subRel)} <<'__LEANIFY_CODE__'
-${subB64}
-__LEANIFY_CODE__
-${this.cfg.warmCommand ? `( ${this.cfg.warmCommand} ) >/dev/null 2>&1 || true` : ""}
-${runLean(`--json -R ${shq(subDirRel)} -o ${shq(oleanRel)} ${shq(subRel)}`)}
-rc1=$?
-echo "__LEANIFY_SUB_RC=$rc1__"
-rc2=0
-if [ "$rc1" -eq 0 ]; then
-  base64 -d > ${shq(verRel)} <<'__LEANIFY_VERIFY__'
-${verB64}
-__LEANIFY_VERIFY__
-  echo "__LEANIFY_HARNESS_START__"
-  LEAN_PATH="$PWD/${subDirRel.replace(/"/g, '\\"')}\${LEAN_PATH:+:\$LEAN_PATH}" ${runLean(`--json ${shq(verRel)}`)}
-  rc2=$?
-  echo "__LEANIFY_HARNESS_RC=$rc2__"
-fi
-rm -f ${shq(oleanRel)} ${shq(verRel)} ${this.cfg.keepFiles ? "" : shq(subRel)}
-exit 0
-`;
+    const script = harnessScript(this.prelude(), this.cfg, mod, code, buildHarness(mod));
     const t0 = Date.now();
     const r = await this.remote(script, (t * 2 + 120) * 1000, signal);
     const secs = (Date.now() - t0) / 1000;

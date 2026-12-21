@@ -104,7 +104,7 @@ export function runCodex(o: CodexOptions): Promise<AgentRun> {
   };
 
   return runCliProcess({
-    name: "Codex", executable: o.cfg.executable, args: codexArgs(o, sysPath), jobDir: o.jobDir, stdin: o.task, stderrFile: "codex-stderr.txt",
+    name: "Codex", executable: o.cfg.executable, setting: "leanify.codex.executable", args: codexArgs(o, sysPath), jobDir: o.jobDir, stdin: o.task, stderrFile: "codex-stderr.txt",
     timeoutMinutes: o.timeoutMinutes, log: o.log, signal: o.signal, onEvent,
     result: (stderr) => {
       const ok = completed && !error;

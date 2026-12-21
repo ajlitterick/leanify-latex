@@ -62,7 +62,7 @@ export function runClaudeCode(o: ClaudeCodeOptions): Promise<AgentRun> {
   };
 
   return runCliProcess({
-    name: "Claude", executable: o.cfg.executable, args, jobDir: o.jobDir, stdin: o.task, stderrFile: "claude-stderr.txt",
+    name: "Claude", executable: o.cfg.executable, setting: "leanify.claudeCode.executable", args, jobDir: o.jobDir, stdin: o.task, stderrFile: "claude-stderr.txt",
     env: { MCP_TOOL_TIMEOUT: String(o.toolTimeoutMs), MCP_TIMEOUT: "60000" },
     timeoutMinutes: o.timeoutMinutes, log: o.log, signal: o.signal, onEvent, result: () => result,
   });

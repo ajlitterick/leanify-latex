@@ -58,7 +58,7 @@ export const MAX_LIBRARY_SUMMARY = 120_000;
 
 /** Where `leanify.library.summaryFile` points: `~` expanded, relative paths from the .tex file's folder. */
 export function resolveSummaryPath(file: string, baseDir: string): string {
-  const f = file.startsWith("~/") || file === "~" ? path.join(os.homedir(), file.slice(1)) : file;
+  const f = file.startsWith("~/") || file.startsWith("~\\") || file === "~" ? path.join(os.homedir(), file.slice(1)) : file;
   return path.resolve(baseDir, f);
 }
 

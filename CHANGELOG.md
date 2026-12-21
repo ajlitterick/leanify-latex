@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **Fix: every `submit` over ssh was rejected with an empty reason.** The remote verification script had a
+  bash syntax error (`LEAN_PATH=... if ...`) that aborted it right after the first compile, and its
+  `__LEANIFY_SUB_RC=$rc1__` marker expanded to nothing (`$rc1__` is a variable name). The script is now
+  built by `harnessScript()` and `test/runner.test.ts` runs it under real bash with stub `lake`/`timeout`.
+  The bug shipped in the build of 9 December that first contained the isolated harness; builds before it
+  verified in the submission's own file and were not affected.
+- **Windows and Unix.** A bare `ssh` now means the Windows OpenSSH client on Windows (the one that sees the
+  Windows ssh-agent), for the CLI and hand-written configs as well as the VS Code setup command. Programs
+  are looked up on PATH with PATHEXT before they are started, and a missing program, or a `.cmd`/`.bat`
+  shim that Node cannot run, now says which setting to change instead of `spawn agy ENOENT` or an empty
+  rejection. `leanify share --zip` falls back to Windows' own `tar.exe` when there is no `zip`. `~\x.md`
+  is expanded in `leanify.library.summaryFile`.
+
 - **Run-to-run stability.** Three changes so that re-checking a result does not depend on the luck of one run:
   - *Best partial attempt as head start.* Previously only a certificate was offered to the next check, and
     the cache kept the newest verdict, so a later, less lucky run lost the steps an earlier run had proved.

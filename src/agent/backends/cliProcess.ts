@@ -5,11 +5,13 @@ import { spawn, ChildProcess } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
 import { killTree } from "../../util/proc";
+import { resolveExecutable } from "../../util/exec";
 import { AgentRun, short } from "./common";
 
 export interface CliProcessOptions {
   name: string;                // for messages: "Claude", "Codex", ...
   executable: string;
+  setting?: string;            // the setting holding `executable`, named in "not found" messages
   args: string[];
   jobDir: string;              // cwd; transcript.jsonl and the stderr file are written here
   stdin: string;
@@ -53,8 +55,13 @@ export function runCliProcess(o: CliProcessOptions): Promise<AgentRun> {
     const env: NodeJS.ProcessEnv = { ...process.env, ...o.env };
     delete env.ELECTRON_RUN_AS_NODE; // the CLI itself must not inherit this
     let child: ChildProcess;
+    const exe = resolveExecutable(o.executable, { setting: o.setting });
+    if (exe.error !== undefined) {
+      resolve({ ok: false, finalText: "", error: `could not start ${o.name}: ${exe.error}` });
+      return;
+    }
     try {
-      child = spawn(o.executable, o.args, { cwd: o.jobDir, env, windowsHide: true, detached: process.platform !== "win32" });
+      child = spawn(exe.path, o.args, { cwd: o.jobDir, env, windowsHide: true, detached: process.platform !== "win32" });
     } catch (e: any) {
       resolve({ ok: false, finalText: "", error: `could not start ${o.executable}: ${e?.message ?? e}` });
       return;

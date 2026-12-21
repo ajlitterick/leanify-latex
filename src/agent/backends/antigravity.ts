@@ -95,7 +95,7 @@ export function runAntigravity(o: AntigravityOptions): Promise<AgentRun> {
   };
 
   return runCliProcess({
-    name: "Antigravity", executable: o.cfg.executable, args, jobDir: o.jobDir, stdin, stderrFile: "agy-stderr.txt",
+    name: "Antigravity", executable: o.cfg.executable, setting: "leanify.antigravity.executable", args, jobDir: o.jobDir, stdin, stderrFile: "agy-stderr.txt",
     timeoutMinutes: o.timeoutMinutes, log: o.log, signal: o.signal, onEvent,
     result: (stderr) => {
       if (!result.ok && !result.error) result = { ...result, error: short(stderr, 500) || "Antigravity ended without a result" };

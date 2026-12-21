@@ -68,7 +68,9 @@ describe("loadLibrary", () => {
     expect(loadLibrary(mergeConfig({ library: { summaryFile: "lib.md" } }), tmp)).toBeUndefined();
     expect(() => loadLibrary(mergeConfig({ library: { imports: ["MyLib"], summaryFile: "nope.md" } }), tmp)).toThrow(/summaryFile/);
     expect(resolveSummaryPath("~/x.md", "/a")).toBe(path.join(os.homedir(), "x.md"));
-    expect(resolveSummaryPath("/abs/x.md", "/a")).toBe("/abs/x.md");
+    // An absolute path stays itself (on Windows `/abs` is resolved against the current drive).
+    expect(resolveSummaryPath("/abs/x.md", "/a")).toBe(path.resolve("/abs/x.md"));
+    expect(resolveSummaryPath("~\\x.md", "/a")).toBe(path.join(os.homedir(), "x.md"));
   });
 });
 
