@@ -104,7 +104,7 @@ describe("leanify share", () => {
     expect(readme).toContain("lake build MyLib");
     expect(readme).toContain(rev.slice(0, 7));
     expect(lakeNames(lib)).toEqual({ name: "myLib", libs: ["MyLib"] });
-  });
+  }, 30_000); // runs several `git` processes, which are slow on Windows under a full-suite run
 
   it("prints the whole graph rather than the scrolled window", () => {
     const bp: Blueprint = { file: "p.tex", nodes: [node()], edges: [], counts: counts({ fully_certified: 1 }) };
