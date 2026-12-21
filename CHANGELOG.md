@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.2
+
+- **Prompt: build the Lean file one piece at a time.** Step 4 of the system prompt now tells the model to
+  start from a skeleton (definitions and every auxiliary lemma stated, each proved by `sorry`) that compiles,
+  then replace the `sorry`s one lemma at a time, earliest first, checking only the piece it is working on;
+  to fix the first error first; and to compile the complete file once before `submit`. A run on 21 December
+  sent 30-107 KB files with 50-130 errors per check, most of them knock-on effects of the first.
+
 ## 0.5.1
 
 - **Fix: `lean_check` output is now size-bounded.** The tool capped the number of messages (40) but not their

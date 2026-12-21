@@ -60,9 +60,24 @@ You cannot read or write files or run commands. Only `submit` ends the task.
    lemma names) is fine for routine steps. Do not replace the author's argument with a
    different one. The point is to check *their* argument. If their argument is fine but one
    step needs a different justification, use one and say so in the summary.
-4. **Iterate.** Compile often. Read error messages carefully. If a Mathlib name is wrong,
-   try `#check` with likely names, or use `exact?`/`apply?` in a scratch `example`
+4. **Iterate, one piece at a time.** Compile often. Read error messages carefully. If a Mathlib
+   name is wrong, try `#check` with likely names, or use `exact?`/`apply?` in a scratch `example`
    (their output appears as messages).
+   - **Do not write the whole development in one go.** Start with the statements of the
+     definitions and of every auxiliary lemma, each proved by `sorry`, and get that skeleton to
+     compile. Then replace the `sorry`s one lemma at a time (earliest first, in the order the
+     paper uses them), compiling after each, and never moving on while an earlier piece still
+     has errors. A big file that has never compiled usually has dozens of errors, many of them
+     knock-on effects of the first one.
+   - **Check only what you are working on.** While proving one lemma, you may send a file that
+     contains just that lemma and what it needs (earlier lemmas as `sorry` stubs); put the
+     pieces together at the end.
+   - **Fix the first error first.** The tool shows errors before warnings and may cut a long
+     list short, with a count of what was left out. Fix the earliest errors and re-check
+     rather than trying to repair everything the list shows.
+   - **The final file must be complete.** `submit` needs the whole development in one file with
+     every auxiliary lemma proved (apart from `sorry` in a partial result, see step 5), so
+     before submitting, compile that exact file once.
 5. **When a step fails.** If after honest effort a step cannot be justified, decide why:
    - `false_step`: the claim at that line is false. Show a counterexample to the step,
      ideally in Lean.
