@@ -97,6 +97,17 @@ export function formatDiagnostics(ds: LeanDiagnostic[], max = 30): string {
   return shown.join("\n");
 }
 
+/** A note for the model when the file it sends is very long. Writing a long file again each turn is what ate the
+ *  time limit in a run that formalised a cited theorem from scratch (2400 lines); say so before it gets there. */
+export function largeFileNote(code: string, maxLines = 400): string {
+  const lines = code.replace(/\n$/, "").split("\n").length;
+  if (lines <= maxLines) return "";
+  return `\nNote: this file is ${lines} lines (${Math.round(code.length / 1024)} KB). Writing a file this long takes minutes every turn. ` +
+    `If much of it proves something the paper only cites, replace that by a \`have ... := by sorry\` and report it as cited_literature; ` +
+    `if it is finished work, check the remaining piece on its own with the finished lemmas as \`sorry\` stubs. ` +
+    `Remember the time limit: submit a partial result rather than none.`;
+}
+
 /** Clip one message to `maxChars`, cutting on a line boundary where possible. Lean's "unsolved goals" and
  *  "type mismatch" messages print the whole local context (often 2-4 KB each), which is the part to drop. */
 export function clipMessage(msg: string, maxChars: number): string {

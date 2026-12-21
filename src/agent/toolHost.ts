@@ -5,7 +5,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import { LeanRunner } from "../lean/runner";
-import { formatDiagnosticsBudget } from "../lean/diagnostics";
+import { formatDiagnosticsBudget, largeFileNote } from "../lean/diagnostics";
 import { LEAN_IDENT, staticCheck, verifyCode, verifyStrengthenings, Verdict } from "../lean/verify";
 import { JobFile, Submission } from "./types";
 import { frozenMismatch } from "../frozen";
@@ -225,7 +225,7 @@ export class ToolHost {
     const statics = staticCheck(code, { allowedImports: this.job.libraryImports }).filter((s) => !/no `theorem/.test(s.message));
     const warn = statics.length ? `\nNote - these will be rejected at submit:\n${statics.map((s) => `  line ${s.line}: ${s.message}`).join("\n")}` : "";
     const other = r.diagnostics.length === 0 && r.exitCode !== 0 ? `\n${r.output.slice(0, 2000)}` : "";
-    return { text: `${head} [${r.seconds.toFixed(1)}s]\n${formatDiagnosticsBudget(r.diagnostics)}${other}${warn.slice(0, 1000)}`, isError: false };
+    return { text: `${head} [${r.seconds.toFixed(1)}s]\n${formatDiagnosticsBudget(r.diagnostics)}${other}${warn.slice(0, 1000)}${largeFileNote(code)}`, isError: false };
   }
 
   private async submit(s: Submission): Promise<ToolOutcome> {

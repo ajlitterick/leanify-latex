@@ -158,8 +158,10 @@ export const MAX_HEAD_START = 60000;   // characters; a longer proof is not sent
 export function buildTask(opts: {
   texText: string; texFile: string; doc: TexDocument; target: TexEnv; axioms: ContextAxiom[]; leanVersion: string; library?: LibraryContext;
   headStart?: HeadStart; frozen?: FrozenForTask;
+  /** Wall-clock limit of this run in minutes (`leanify.agent.timeoutMinutes`); the run is killed at the limit, with nothing submitted. */
+  timeLimitMinutes?: number;
 }): string {
-  const { texText, texFile, doc, target, axioms, leanVersion, library, headStart, frozen } = opts;
+  const { texText, texFile, doc, target, axioms, leanVersion, library, headStart, frozen, timeLimitMinutes } = opts;
   const parts: string[] = [];
   const p = target.proof;
   parts.push(`# Task\n\nCheck ${envDisplayName(target)} from \`${texFile}\`` +
@@ -167,6 +169,12 @@ export function buildTask(opts: {
       : p.deferred ? `, together with its proof. The paper states this result early and proves it later (lines ${p.beginLine}-${p.endLine}), after preliminary results that the proof may use.`
       : `, together with its proof.`));
   parts.push(`Lean environment:\n${leanVersion || "(unknown version)"}`);
+  if (timeLimitMinutes && timeLimitMinutes > 0) {
+    const t = Math.round(timeLimitMinutes);
+    const by = Math.max(1, Math.round(timeLimitMinutes * 2 / 3));
+    parts.push(`Time limit: ${t} minute${t === 1 ? "" : "s"} for this whole run, counting your own thinking and writing as well as Lean. ` +
+      `At the limit the run is stopped and anything not yet submitted is lost. Plan to submit by about minute ${by}.`);
+  }
   const lib = librarySection(library);
   if (lib) parts.push(lib);
 

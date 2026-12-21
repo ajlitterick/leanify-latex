@@ -44,6 +44,18 @@ describe("tables and equations cited by a result", () => {
     expect(buildTask({ texText: text, texFile: "a.tex", doc, target: other, axioms: [], leanVersion: "v" })).not.toContain("Tables, equations and figures");
   });
 
+  it("tells the model the time limit of the run, and says nothing without one", () => {
+    const text = tex("  $E_8$ & $D_7$ \\\\");
+    const doc = parseTex(text);
+    const target = doc.byLabel.get("cor:t")!;
+    const base = { texText: text, texFile: "a.tex", doc, target, axioms: [], leanVersion: "v" };
+    const t = buildTask({ ...base, timeLimitMinutes: 30 });
+    expect(t).toContain("Time limit: 30 minutes");
+    expect(t).toContain("submit by about minute 20");
+    expect(buildTask({ ...base, timeLimitMinutes: 1 })).toContain("Time limit: 1 minute for");
+    expect(buildTask(base)).not.toContain("Time limit");
+  });
+
   it("marks the result out of date when the table changes, and only that result", () => {
     const d1 = parseTex(tex("  $E_8$ & $D_7$ \\\\"));
     const d2 = parseTex(tex("  $E_8$ & $E_7$ \\\\"));

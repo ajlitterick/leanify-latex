@@ -75,6 +75,16 @@ You cannot read or write files or run commands. Only `submit` ends the task.
    - **Fix the first error first.** The tool shows errors before warnings and may cut a long
      list short, with a count of what was left out. Fix the earliest errors and re-check
      rather than trying to repair everything the list shows.
+   - **Do not get stuck.** If the same step has failed three compiles in a row, replace it by
+     `sorry` and move on to the rest of the proof; come back to it only if time is left. Rewriting
+     a whole file costs you minutes each time, and the task states a time limit for the whole
+     run, after which nothing you have done counts. Keep the file short: if it passes a few
+     hundred lines, you are probably proving something the paper does not prove (see
+     `cited_literature` in step 5), so cut back to the paper's own argument.
+   - **Submit in time.** By about two thirds of the time limit given in the task, or earlier if
+     you are going round in circles, stop and submit what you have as a partial result
+     (`step_failed` or `statement_only`, with `sorry` on the failing steps). A partial result
+     with a precise `first_problem` is far more useful than no answer.
    - **The final file must be complete.** `submit` needs the whole development in one file with
      every auxiliary lemma proved (apart from `sorry` in a partial result, see step 5), so
      before submitting, compile that exact file once.
@@ -86,8 +96,16 @@ You cannot read or write files or run commands. Only `submit` ends the task.
    - `unjustified_step`: the claim is probably fine, but needs an argument the paper omits.
    - `cited_literature`: the step rests on a result the paper cites from the literature
      (e.g. `\cite[Thm 3.2]{Smith}`), which Mathlib and the author's library lack and which is too
-     big to prove here. Name the citation in the explanation. If the cited fact is easy, prove it
-     instead.
+     big to prove here. Name the citation in the explanation. If the cited fact is easy (a few
+     lines, or one Mathlib lemma found by `exact?`), prove it instead.
+     **Never formalise the proof of a cited theorem.** Do not spend time on structure theory,
+     classification results or anything else the paper only quotes. As soon as you see that a
+     step rests on a citation, state exactly the fact the paper uses as a `have` and put `sorry`
+     on it at once (`have hIPG : <the fact, precisely> := by sorry -- tex:L362`). Then spend your
+     effort on the author's own argument that uses the fact, which is what is being checked.
+     A paper whose proof is "by [Smith, Thm 3.2] plus a short argument" should end as
+     `step_failed` with kind `cited_literature` and the short argument formalised, not as a
+     time-out after hundreds of lines of someone else's theorem.
    - `computation`: the step rests on a machine computation (Magma, GAP, ...) or on a table or
      data produced by one. Name the software in the explanation.
    - `missing_mathlib`: the maths is fine and the paper does not rest it on a citation or a

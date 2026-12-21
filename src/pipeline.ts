@@ -222,6 +222,7 @@ export async function runCheck(o: PipelineOptions): Promise<LeanifyResult> {
       } else if (part && !fits) o.log("The best earlier attempt does not use the frozen statement: not offered as a head start.");
     }
     const task = buildTask({ texText: o.texText, texFile: path.basename(o.texFile), doc, target, axioms, leanVersion: lv, library, headStart,
+      timeLimitMinutes: o.config.agent.timeoutMinutes,
       frozen: frozen ? { leanStatement: frozen.leanStatement, leanDefinitions: frozen.leanDefinitions, backTranslation: frozen.backTranslation, frozenAt: frozen.frozenAt } : undefined });
     const systemPrompt = fs.readFileSync(path.join(o.extensionRoot, "prompts", "system.md"), "utf8");
     o.log(`Model: ${agentName}`);

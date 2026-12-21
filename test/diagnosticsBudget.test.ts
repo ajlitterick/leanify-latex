@@ -1,5 +1,15 @@
 import { describe, it, expect } from "vitest";
-import { formatDiagnosticsBudget, clipMessage, LeanDiagnostic } from "../src/lean/diagnostics";
+import { formatDiagnosticsBudget, clipMessage, largeFileNote, LeanDiagnostic } from "../src/lean/diagnostics";
+
+describe("largeFileNote", () => {
+  it("is silent for a normal file and speaks for a very long one", () => {
+    expect(largeFileNote("import Mathlib\n".repeat(400))).toBe("");
+    const note = largeFileNote("lemma x : True := trivial\n".repeat(2443));
+    expect(note).toContain("2443 lines");
+    expect(note).toContain("cited_literature");
+    expect(note.length).toBeLessThan(800);
+  });
+});
 
 const goal = "p : N\n" + "h : some long hypothesis about a group and its subgroups\n".repeat(80) + "|- False";
 const err = (line: number): LeanDiagnostic => ({ line, col: 2, severity: "error", message: `unsolved goals\n${goal}` });

@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.5.3
+
+- **Cited theorems are `sorry`'d, not re-proved.** A run on a lemma whose proof quotes two structure theorems
+  from a book wrote 2,443 lines of Lean proving them (Kolchin, weight-space decompositions), ran into the time
+  limit and submitted nothing. Step 5 of the system prompt now says: never formalise the proof of a cited
+  theorem; state the fact the paper uses as a `have` with `sorry` at once, report `cited_literature`, and spend
+  the effort on the author's own argument.
+- **Stuck and time rules.** Step 4 now says to `sorry` a step that failed three compiles in a row, to keep the
+  file short, and to submit a partial result by about two thirds of the time limit.
+- **The task states the time limit.** `leanify.agent.timeoutMinutes` (default 30) is written into the task, so
+  the model knows when the run will be stopped and that unsubmitted work is lost.
+- **`lean_check` warns about very long files.** Above 400 lines the result ends with a note saying that
+  rewriting a file this long takes minutes each turn, and what to do instead (stub what is done; `sorry` what
+  the paper only cites). Gemini has no edit tool and rewrites the whole file every turn; in that run 1,335 of
+  the 1,804 seconds went on generating text and only 242 on Lean.
+
 ## 0.5.2
 
 - **Prompt: build the Lean file one piece at a time.** Step 4 of the system prompt now tells the model to
